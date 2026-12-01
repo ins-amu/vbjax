@@ -17,3 +17,6 @@ build/
 _build/
 dist/
 *.egg-info/
+*.pkl
+runs/
+.pytest_cache/
