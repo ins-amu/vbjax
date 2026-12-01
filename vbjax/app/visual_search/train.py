@@ -117,6 +117,7 @@ def make_rollout(
             / float(images.shape[2])
         ) * 2.0 - 1.0
         gy, gx = np.meshgrid(coords_1d, coords_1d, indexing="ij")
+        grid_xy_flat = np.stack([gx.ravel(), gy.ravel()], axis=-1)
         visited_init = np.zeros((B, hp.periph_grid, hp.periph_grid, 1), dtype=np.float32)
         log_std = np.clip(params.saccade_log_std, -2.2, -0.5)
         std = np.exp(log_std)
@@ -136,19 +137,52 @@ def make_rollout(
                 params, state, images, patches, pos, task_ids, c_batch, lags, hp, visited_mask=visited_now
             )
 
-            if deterministic:
-                action = mu
-                log_prob = np.zeros((B,), dtype=np.float32)
+            if hp.action_mode == "delta":
+                if deterministic:
+                    action = mu
+                    log_prob = np.zeros((B,), dtype=np.float32)
+                else:
+                    k, k_eps = jax.random.split(k)
+                    eps = jax.random.normal(k_eps, shape=mu.shape)
+                    action = jax.lax.stop_gradient(mu + std[None, :] * eps)
+                    log_prob = gaussian_log_prob(action, mu, log_std)
+                next_pos = jax.lax.stop_gradient(np.clip(pos + action, -0.75, 0.75))
+                mu_out = mu
+            elif hp.action_mode == "tanh_abs":
+                if deterministic:
+                    squashed = np.tanh(mu)
+                    next_pos = jax.lax.stop_gradient(0.70 * squashed)
+                    log_prob = np.zeros((B,), dtype=np.float32)
+                else:
+                    k, k_eps = jax.random.split(k)
+                    eps = jax.random.normal(k_eps, shape=mu.shape)
+                    u_sg = jax.lax.stop_gradient(mu + std[None, :] * eps)
+                    sq_sg = np.tanh(u_sg)
+                    next_pos = 0.70 * sq_sg
+                    log_prob = gaussian_log_prob(u_sg, mu, log_std) - np.sum(
+                        np.log(1.0 - sq_sg ** 2 + 1e-5), axis=-1
+                    )
+                action = jax.lax.stop_gradient(next_pos - pos)
+                mu_out = mu
+            elif hp.action_mode == "grid64":
+                eff_logits = mu - 5.0 * visited_now.reshape(B, -1)
+                if deterministic:
+                    idx = np.argmax(eff_logits, axis=-1)
+                    log_prob = np.zeros((B,), dtype=np.float32)
+                else:
+                    k, k_eps = jax.random.split(k)
+                    idx = jax.random.categorical(k_eps, eff_logits, axis=-1)
+                    lp_all = jax.nn.log_softmax(eff_logits, axis=-1)
+                    log_prob = np.take_along_axis(lp_all, idx[:, None], axis=-1).squeeze(-1)
+                next_pos = jax.lax.stop_gradient(grid_xy_flat[idx])
+                action = jax.lax.stop_gradient(next_pos - pos)
+                mu_out = eff_logits
             else:
-                k, k_eps = jax.random.split(k)
-                eps = jax.random.normal(k_eps, shape=mu.shape)
-                action = jax.lax.stop_gradient(mu + std[None, :] * eps)
-                log_prob = gaussian_log_prob(action, mu, log_std)
+                raise ValueError(f"Unknown action_mode: {hp.action_mode!r}")
 
-            next_pos = jax.lax.stop_gradient(np.clip(pos + action, -0.75, 0.75))
             return (new_state, next_pos, visited_now, k), (
                 logits,
-                mu,
+                mu_out,
                 action,
                 pos,
                 log_prob,
@@ -210,6 +244,150 @@ def make_rollout(
     return rollout_fn
 
 
+def make_passive_rollout(
+    hp: VisualSearchHyperparameters,
+    deterministic_conn: bool = False,
+):
+    """Build JIT-friendly forced-scanpath passive rollout over scanpaths (B, T+1, 2)."""
+
+    def passive_rollout_fn(
+        params: VisualSearchParams,
+        init_state: NetworkState,
+        lags: Optional[jax.Array],
+        images: jax.Array,
+        task_ids: jax.Array,
+        scanpaths: jax.Array,
+        key: Optional[jax.Array],
+    ):
+        B = images.shape[0]
+        c_batch, kl_conn = sample_connectome(
+            params, hp, key, B, deterministic=deterministic_conn
+        )
+        cell_w = images.shape[2] // hp.periph_grid
+        coords_1d = (
+            (np.arange(hp.periph_grid, dtype=np.float32) * cell_w + cell_w * 0.5 + 0.5)
+            / float(images.shape[2])
+        ) * 2.0 - 1.0
+        gy, gx = np.meshgrid(coords_1d, coords_1d, indexing="ij")
+        visited_init = np.zeros((B, hp.periph_grid, hp.periph_grid, 1), dtype=np.float32)
+
+        def step_body(carry, pos_t):
+            state, visited = carry
+            cur_foot = np.exp(
+                -12.0
+                * (
+                    (gx[None, :, :, None] - pos_t[:, 0, None, None, None]) ** 2
+                    + (gy[None, :, :, None] - pos_t[:, 1, None, None, None]) ** 2
+                )
+            )
+            visited_now = jax.lax.stop_gradient(np.maximum(visited, cur_foot))
+            patches = extract_patches(images, pos_t, hp.patch_size)
+            new_state, (logits, _, _, _) = agent_step(
+                params, state, images, patches, pos_t, task_ids, c_batch, lags, hp, visited_mask=visited_now
+            )
+            return (new_state, visited_now), logits
+
+        scan_prefix = np.transpose(scanpaths[:, :-1, :], (1, 0, 2))
+        (state_T, visited_end), logits_seq = jax.lax.scan(
+            step_body, (init_state, visited_init), scan_prefix
+        )
+        pos_T = scanpaths[:, -1, :]
+        foot_T = np.exp(
+            -12.0
+            * (
+                (gx[None, :, :, None] - pos_T[:, 0, None, None, None]) ** 2
+                + (gy[None, :, :, None] - pos_T[:, 1, None, None, None]) ** 2
+            )
+        )
+        visited_T = jax.lax.stop_gradient(np.maximum(visited_end, foot_T))
+        patches_T = extract_patches(images, pos_T, hp.patch_size)
+        _, (logits_T, _, _, _) = agent_step(
+            params, state_T, images, patches_T, pos_T, task_ids, c_batch, lags, hp, visited_mask=visited_T
+        )
+        logits_seq = np.transpose(logits_seq, (1, 0, 2))
+        logits_all = np.concatenate([logits_seq, logits_T[:, None, :]], axis=1)
+        return logits_all, kl_conn
+
+    return passive_rollout_fn
+
+
+def photoreceptor_cls_loss(
+    logits_all: jax.Array,
+    patches_next: jax.Array,
+    labels: jax.Array,
+    n_classes: int,
+) -> Tuple[jax.Array, jax.Array]:
+    """Compute photoreceptor-gated post-saccade CE loss without any oracle labels."""
+    patch_energy = np.mean(patches_next, axis=(2, 3, 4)).T  # (B, T)
+    ever_seen = jax.lax.stop_gradient(
+        np.maximum.accumulate((patch_energy > 0.01).astype(np.float32), axis=1)
+    )  # (B, T)
+    one_hot = jax.nn.one_hot(labels, n_classes)
+    one_hot_seq = np.broadcast_to(one_hot[:, None, :], logits_all.shape)
+    ce_post = optax.softmax_cross_entropy(logits=logits_all, labels=one_hot_seq)[:, 1:]
+    w_end = 0.15 + 1.85 * ever_seen[:, -1:]
+    if ce_post.shape[1] > 1:
+        w_mid = 0.05 + 0.45 * ever_seen[:, :-1]
+        w_post = np.concatenate([w_mid, w_end], axis=1)
+    else:
+        w_post = w_end
+    blind_reg = (
+        0.02 * np.mean(logits_all[:, 0, :] ** 2)
+        + 0.02 * np.mean((1.0 - ever_seen[:, :, None]) * (logits_all[:, 1:, :] ** 2))
+    )
+    cls_loss = np.sum(ce_post * w_post) / (np.sum(w_post) + 1e-6) + blind_reg
+    return cls_loss, ever_seen
+
+
+def sample_uniform_babbling_scanpaths(
+    key: jax.Array, batch_size: int, n_steps: int = 8, bound: float = 0.68
+) -> jax.Array:
+    """Sample 100% zero-oracle uniform scanpaths after blank center pos_0=(0, 0)."""
+    pos0 = np.zeros((batch_size, 1, 2), dtype=np.float32)
+    rand_pos = jax.random.uniform(
+        key, (batch_size, n_steps, 2), minval=-bound, maxval=bound, dtype=np.float32
+    )
+    return np.concatenate([pos0, rand_pos], axis=1)
+
+
+def make_passive_loss_fn(
+    passive_rollout_fn, hp: VisualSearchHyperparameters, kl_beta: float = 1e-4
+):
+    """Build zero-oracle Stage-1 passive babbling loss function."""
+
+    def passive_loss_fn(
+        params: VisualSearchParams,
+        init_state: NetworkState,
+        lags: Optional[jax.Array],
+        images: jax.Array,
+        task_ids: jax.Array,
+        labels: jax.Array,
+        scanpaths: jax.Array,
+        key: jax.Array,
+        kl_scale: jax.Array,
+    ):
+        logits_all, kl_conn = passive_rollout_fn(
+            params, init_state, lags, images, task_ids, scanpaths, key
+        )
+        patches_next = jax.vmap(lambda p_t: extract_patches(images, p_t, hp.patch_size))(
+            scanpaths[:, 1:].transpose(1, 0, 2)
+        )
+        cls_loss, ever_seen = photoreceptor_cls_loss(
+            logits_all, patches_next, labels, hp.n_classes
+        )
+        loss = cls_loss + (kl_scale * kl_beta) * kl_conn
+        aux = {
+            "cls_loss": cls_loss,
+            "acc_0": np.mean(np.argmax(logits_all[:, 0, :], axis=-1) == labels),
+            "acc_T": np.mean(np.argmax(logits_all[:, -1, :], axis=-1) == labels),
+            "seen_rate": np.mean(ever_seen[:, -1]),
+            "kl_conn": kl_conn,
+        }
+        return loss, aux
+
+    return passive_loss_fn
+
+
 def make_loss_fn(rollout_fn, hp: VisualSearchHyperparameters, cfg: TrainConfig):
     """Build pure zero-oracle RL + classification + variational KL loss function."""
 
@@ -244,27 +422,11 @@ def make_loss_fn(rollout_fn, hp: VisualSearchHyperparameters, cfg: TrainConfig):
         patches_next = jax.vmap(
             lambda p_t: extract_patches(images, p_t, hp.patch_size)
         )(pos_all[:, 1:].transpose(1, 0, 2))  # (T, B, P, P, 3)
-        patch_energy = np.mean(patches_next, axis=(2, 3, 4)).T  # (B, T)
-        ever_seen = jax.lax.stop_gradient(
-            np.maximum.accumulate((patch_energy > 0.01).astype(np.float32), axis=1)
-        )  # (B, T)
 
         # 1. Photoreceptor-gated classification loss strictly after t=0 (prevents blind memorization)
-        one_hot = jax.nn.one_hot(labels, hp.n_classes)
-        one_hot_seq = np.broadcast_to(one_hot[:, None, :], logits_all.shape)
-        ce = optax.softmax_cross_entropy(logits=logits_all, labels=one_hot_seq)
-        ce_post = ce[:, 1:]  # (B, T)
-        w_end = 0.15 + 1.85 * ever_seen[:, -1:]
-        if ce_post.shape[1] > 1:
-            w_mid = 0.05 + 0.45 * ever_seen[:, :-1]
-            w_post = np.concatenate([w_mid, w_end], axis=1)
-        else:
-            w_post = w_end
-        blind_reg = (
-            0.02 * np.mean(logits_all[:, 0, :] ** 2)
-            + 0.02 * np.mean((1.0 - ever_seen[:, :, None]) * (logits_all[:, 1:, :] ** 2))
+        cls_loss, ever_seen = photoreceptor_cls_loss(
+            logits_all, patches_next, labels, hp.n_classes
         )
-        cls_loss = np.sum(ce_post * w_post) / (np.sum(w_post) + 1e-6) + blind_reg
 
         acc_0 = np.mean(np.argmax(logits_all[:, 0, :], axis=-1) == labels)
         final_correct = (np.argmax(logits_all[:, -1, :], axis=-1) == labels).astype(np.float32)
@@ -308,8 +470,13 @@ def make_loss_fn(rollout_fn, hp: VisualSearchHyperparameters, cfg: TrainConfig):
         policy_loss = -np.mean(log_probs_seq * jax.lax.stop_gradient(norm_adv))
         value_loss = 0.5 * np.mean((values_all[:, :-1] - jax.lax.stop_gradient(v_targets)) ** 2)
 
-        log_std_clipped = np.clip(params_eff.saccade_log_std, -2.2, -0.5)
-        entropy = np.sum(log_std_clipped + 0.5 * (1.0 + np.log(2.0 * np.pi)))
+        if hp.action_mode == "grid64":
+            probs_pi = jax.nn.softmax(_mu_seq, axis=-1)
+            log_probs_pi = jax.nn.log_softmax(_mu_seq, axis=-1)
+            entropy = -np.mean(np.sum(probs_pi * log_probs_pi, axis=-1))
+        else:
+            log_std_clipped = np.clip(params_eff.saccade_log_std, -2.2, -0.5)
+            entropy = np.sum(log_std_clipped + 0.5 * (1.0 + np.log(2.0 * np.pi)))
 
         # 4. Variational connectome KL shrinkage loss
         kl_loss = (kl_scale * cfg.kl_beta) * kl_conn
@@ -388,6 +555,7 @@ def _save_training_plot(history: List[dict], out_dir: str) -> None:
 def train_visual_search():
     parser = argparse.ArgumentParser(description="Pure-RL CT-MHSA Visual Search Trainer")
     parser.add_argument("--train-steps", type=int, default=4200)
+    parser.add_argument("--passive-warmup-steps", type=int, default=1200)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--n-saccades", type=int, default=6)
     parser.add_argument("--n-objects", type=int, default=4)
@@ -403,6 +571,9 @@ def train_visual_search():
     parser.add_argument("--coupling-g", type=float, default=0.7)
     parser.add_argument("--allow-new-pos-edges", type=int, default=1)
     parser.add_argument("--steps-per-token", type=int, default=10)
+    parser.add_argument("--action-mode", type=str, default="delta", choices=["delta", "tanh_abs", "grid64"])
+    parser.add_argument("--use-topdown-gain", type=int, default=0)
+    parser.add_argument("--freeze-kv", type=int, default=1)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--checkpoint", type=str, default=None)
     parser.add_argument("--log-every", type=int, default=100)
@@ -425,6 +596,9 @@ def train_visual_search():
             coupling_g=args.coupling_g,
             allow_new_pos_edges=bool(args.allow_new_pos_edges),
             steps_per_token=args.steps_per_token,
+            action_mode=args.action_mode,
+            use_topdown_gain=bool(args.use_topdown_gain),
+            freeze_kv=bool(args.freeze_kv),
         )
         params, state_proto, lags = init_visual_search(hp, k_init, c_anat, lengths)
 
@@ -438,6 +612,51 @@ def train_visual_search():
         kl_beta=args.kl_beta,
     )
 
+    stages = _parse_curriculum(args.curriculum, args.n_objects)
+    generators = {n: make_batch_generator(n_objects=n, search_mode=args.search_mode) for n in set(stages)}
+
+    if args.passive_warmup_steps > 0 and args.checkpoint is None:
+        passive_rollout = make_passive_rollout(hp, deterministic_conn=False)
+        passive_loss_fn = make_passive_loss_fn(passive_rollout, hp, kl_beta=args.kl_beta)
+        p_sched = optax.warmup_cosine_decay_schedule(
+            init_value=0.0,
+            peak_value=8e-4,
+            warmup_steps=min(150, max(1, args.passive_warmup_steps // 10)),
+            decay_steps=max(args.passive_warmup_steps, 2),
+            end_value=8e-5,
+        )
+        p_opt = make_optimizer(params, p_sched, hp=hp)
+        p_ost = p_opt.init(params)
+        p_n_obj = max(stages)
+        p_gen = generators[p_n_obj]
+
+        @jax.jit
+        def passive_step(p, ost, imgs, tids, lbls, scans, step_key, kl_s):
+            (l, aux), g = jax.value_and_grad(passive_loss_fn, has_aux=True)(
+                p, init_state, lags, imgs, tids, lbls, scans, step_key, kl_s
+            )
+            u, ost = p_opt.update(g, ost, p)
+            return optax.apply_updates(p, u), ost, l, aux
+
+        print(
+            f"Stage 1 — Zero-Oracle Passive Babbling ({args.search_mode}, N={p_n_obj}): "
+            f"steps={args.passive_warmup_steps}, T=8 uniform scanpaths"
+        )
+        for p_step in range(args.passive_warmup_steps):
+            key, k_d, k_s, k_c = jax.random.split(key, 4)
+            batch = p_gen(k_d, args.batch_size)
+            scans = sample_uniform_babbling_scanpaths(k_s, args.batch_size, n_steps=8, bound=0.68)
+            kl_s = np.array(min(1.0, float(p_step + 1) / 300.0), dtype=np.float32)
+            params, p_ost, _, p_aux = passive_step(
+                params, p_ost, batch.images, batch.task_ids, batch.labels, scans, k_c, kl_s
+            )
+            if p_step % max(100, args.log_every) == 0 or p_step == args.passive_warmup_steps - 1:
+                print(
+                    f"  Warmup {p_step:04d} [N={p_n_obj}]: Cls={float(p_aux['cls_loss']):.4f} "
+                    f"Acc0={float(p_aux['acc_0']):.3f} AccT={float(p_aux['acc_T']):.3f} "
+                    f"Seen={float(p_aux['seen_rate']):.3f}"
+                )
+
     schedule = optax.warmup_cosine_decay_schedule(
         init_value=0.0,
         peak_value=args.lr,
@@ -445,7 +664,7 @@ def train_visual_search():
         decay_steps=max(args.train_steps, 2),
         end_value=args.lr * 0.1,
     )
-    optimizer = make_optimizer(params, schedule)
+    optimizer = make_optimizer(params, schedule, hp=hp)
     opt_state = optimizer.init(params)
 
     rollout_fn = make_rollout(hp, n_saccades=args.n_saccades, deterministic=False)
@@ -460,8 +679,6 @@ def train_visual_search():
         params = optax.apply_updates(params, updates)
         return params, opt_state, loss, aux
 
-    stages = _parse_curriculum(args.curriculum, args.n_objects)
-    generators = {n: make_batch_generator(n_objects=n, search_mode=args.search_mode) for n in set(stages)}
     steps_per_stage = max(1, args.train_steps // len(stages))
 
     print(

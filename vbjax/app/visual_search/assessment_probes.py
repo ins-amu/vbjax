@@ -174,9 +174,25 @@ def probe_b_cue_vector_field(
         params, state, images, patches, pos, tasks, c_batch, lags, hp
     )
 
-    s_norm = np.linalg.norm(saccade_mu, axis=-1, keepdims=True) + 1e-8
+    if hp.action_mode == "delta":
+        disp = saccade_mu
+    elif hp.action_mode == "tanh_abs":
+        disp = 0.70 * np.tanh(saccade_mu)
+    elif hp.action_mode == "grid64":
+        cell_w = images.shape[2] // hp.periph_grid
+        coords_1d = (
+            (np.arange(hp.periph_grid, dtype=np.float32) * cell_w + cell_w * 0.5 + 0.5)
+            / float(images.shape[2])
+        ) * 2.0 - 1.0
+        gy, gx = np.meshgrid(coords_1d, coords_1d, indexing="ij")
+        grid_xy_flat = np.stack([gx.ravel(), gy.ravel()], axis=-1)
+        disp = jax.nn.softmax(saccade_mu, axis=-1) @ grid_xy_flat
+    else:
+        raise ValueError(f"Unknown action_mode: {hp.action_mode!r}")
+
+    s_norm = np.linalg.norm(disp, axis=-1, keepdims=True) + 1e-8
     i_norm = np.linalg.norm(ideals, axis=-1, keepdims=True) + 1e-8
-    cos_sims = np.sum((saccade_mu / s_norm) * (ideals / i_norm), axis=-1)
+    cos_sims = np.sum((disp / s_norm) * (ideals / i_norm), axis=-1)
     mean_cos = float(np.mean(cos_sims))
     mean_norm = float(np.mean(s_norm))
 
@@ -184,7 +200,7 @@ def probe_b_cue_vector_field(
     for idx in range(B):
         cue_name = "RedRing" if int(tasks[idx]) == 0 else "GreenSq"
         print(
-            f"  Pair {idx // 2} [{cue_name:<8}] | mu=({saccade_mu[idx,0]:+.2f},{saccade_mu[idx,1]:+.2f}) "
+            f"  Pair {idx // 2} [{cue_name:<8}] | mu=({disp[idx,0]:+.2f},{disp[idx,1]:+.2f}) "
             f"| ideal=({ideals[idx,0]:+.2f},{ideals[idx,1]:+.2f}) | cos={float(cos_sims[idx]):+.3f}"
         )
     print(f"  Mean Cue-Conditioned Cosine Similarity: {mean_cos:.3f} (mean|mu|={mean_norm:.3f})")

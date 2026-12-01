@@ -57,6 +57,9 @@ class VisualSearchHyperparameters(NamedTuple):
     allow_new_pos_edges: bool = True
     prior_new_mean: float = -6.5
     prior_new_std: float = 0.5
+    freeze_kv: bool = True
+    use_topdown_gain: bool = False
+    action_mode: str = "delta"
 
 
 def default_visual_search_hp(**overrides) -> VisualSearchHyperparameters:
@@ -126,6 +129,13 @@ class VisualSearchParams(NamedTuple):
     saccade_log_std: jax.Array
     head_value_w: jax.Array
     head_value_b: jax.Array
+    # Top-down task->sensory gain modulation & discrete 8x8 priority head
+    cue_fovea_w: jax.Array
+    cue_fovea_b: jax.Array
+    cue_periph_w: jax.Array
+    cue_periph_b: jax.Array
+    head_priority_w: jax.Array
+    head_priority_b: jax.Array
 
 
 def load_right_connectome(
@@ -184,7 +194,7 @@ def init_visual_search(
         c_anat = connectome_weights
         lengths = connectome_lengths
 
-    keys = jax.random.split(key, 15)
+    keys = jax.random.split(key, 18)
     k_core = keys[0]
 
     core_params, core_state, _ = init_ct_mhsa(
@@ -233,6 +243,11 @@ def init_visual_search(
     hs_w, hs_b = init_dense(keys[9], hp.mhsa.d_model, 2, scale=0.05)
     saccade_log_std = np.full((2,), np.log(0.40), dtype=np.float32)
     hv_w, hv_b = init_dense(keys[10], hp.mhsa.d_model, 1, scale=0.1)
+    cf_w, cf_b = init_dense(keys[11], hp.mhsa.d_model, c2, scale=0.2)
+    cp_w, cp_b = init_dense(keys[12], hp.mhsa.d_model, hp.periph_channels, scale=0.2)
+    hpri_w, hpri_b = init_dense(
+        keys[13], 2 * hp.mhsa.d_model, hp.periph_grid * hp.periph_grid, scale=0.1
+    )
 
     params = VisualSearchParams(
         core=core_params,
@@ -262,31 +277,56 @@ def init_visual_search(
         saccade_log_std=saccade_log_std,
         head_value_w=hv_w,
         head_value_b=hv_b,
+        cue_fovea_w=cf_w,
+        cue_fovea_b=cf_b,
+        cue_periph_w=cp_w,
+        cue_periph_b=cp_b,
+        head_priority_w=hpri_w,
+        head_priority_b=hpri_b,
     )
     return params, core_state, lags
 
 
-def make_trainable_mask(params: VisualSearchParams) -> VisualSearchParams:
-    """Boolean PyTree mask: freeze core (W_K, W_V, C, A, ln_*); learn all else."""
+def make_trainable_mask(
+    params: VisualSearchParams, hp: Optional[VisualSearchHyperparameters] = None
+) -> VisualSearchParams:
+    """Boolean PyTree mask respecting freeze_kv, use_topdown_gain, and action_mode."""
     true_tree = jax.tree_util.tree_map(lambda _: True, params)
+    learn_kv = False if (hp is None or hp.freeze_kv) else True
+    use_td = bool(hp is not None and hp.use_topdown_gain)
+    use_grid = bool(hp is not None and hp.action_mode == "grid64")
     core_mask = params.core._replace(
         W_Q=True,
-        W_K=False,
-        W_V=False,
+        W_K=learn_kv,
+        W_V=learn_kv,
         W_Y=True,
         C=False,
         A=False,
         ln_gamma=False,
         ln_beta=False,
     )
-    return true_tree._replace(core=core_mask)
+    return true_tree._replace(
+        core=core_mask,
+        cue_fovea_w=use_td,
+        cue_fovea_b=use_td,
+        cue_periph_w=use_td,
+        cue_periph_b=use_td,
+        head_priority_w=use_grid,
+        head_priority_b=use_grid,
+        head_saccade_w=not use_grid,
+        head_saccade_b=not use_grid,
+        saccade_log_std=not use_grid,
+    )
 
 
 def make_optimizer(
-    params: VisualSearchParams, learning_rate: Any, grad_clip: float = 1.0
+    params: VisualSearchParams,
+    learning_rate: Any,
+    grad_clip: float = 1.0,
+    hp: Optional[VisualSearchHyperparameters] = None,
 ) -> optax.GradientTransformation:
-    """Create optimizer that strictly zeroes frozen core leaves before clipping."""
-    train_mask = make_trainable_mask(params)
+    """Create optimizer that strictly zeroes frozen core/unused leaves before clipping."""
+    train_mask = make_trainable_mask(params, hp=hp)
     freeze_mask = jax.tree_util.tree_map(lambda m: not m, train_mask)
     return optax.chain(
         optax.masked(optax.set_to_zero(), freeze_mask),
@@ -444,7 +484,12 @@ def spatial_softmax(features: jax.Array) -> jax.Array:
     return np.concatenate([expected_x, expected_y], axis=-1)
 
 
-def fovea_forward(params: VisualSearchParams, patches: jax.Array) -> jax.Array:
+def fovea_forward(
+    params: VisualSearchParams,
+    patches: jax.Array,
+    task_feat: Optional[jax.Array] = None,
+    use_topdown_gain: bool = False,
+) -> jax.Array:
     """High-acuity foveal encoder preserving spatial coords + channel presence.
 
     Empty black patches produce exact zero output so LayerNorm bias cannot
@@ -472,6 +517,9 @@ def fovea_forward(params: VisualSearchParams, patches: jax.Array) -> jax.Array:
         dimension_numbers=("NHWC", "HWIO", "NHWC"),
     )
     x = jax.nn.relu(x + params.fovea_conv2_b)
+    if use_topdown_gain and task_feat is not None:
+        gain = 1.0 + np.tanh(task_feat @ params.cue_fovea_w + params.cue_fovea_b)
+        x = x * gain[:, None, None, :]
 
     coords = spatial_softmax(x)  # (B, 2*C2)
     chan_max = np.max(x, axis=(1, 2))  # (B, C2)
@@ -489,6 +537,8 @@ def periph_forward(
     pos: jax.Array,
     periph_grid: int = 8,
     visited_mask: Optional[jax.Array] = None,
+    task_feat: Optional[jax.Array] = None,
+    use_topdown_gain: bool = False,
 ) -> jax.Array:
     """Translation-shared retinotopic PointNet over occupied 8x8 peripheral cells."""
     B, H, W, C = images.shape
@@ -531,7 +581,11 @@ def periph_forward(
         padding="VALID",
         dimension_numbers=("NHWC", "HWIO", "NHWC"),
     )
-    x = jax.nn.relu(x + params.periph_conv_b) * mask
+    x = jax.nn.relu(x + params.periph_conv_b)
+    if use_topdown_gain and task_feat is not None:
+        gain = 1.0 + np.tanh(task_feat @ params.cue_periph_w + params.cue_periph_b)
+        x = x * gain[:, None, None, :]
+    x = x * mask
 
     mean_occ = np.sum(x, axis=(1, 2)) / (np.sum(mask, axis=(1, 2)) + 1e-5)
     max_occ = np.max(x, axis=(1, 2))
@@ -549,10 +603,23 @@ def retina_forward(
     pos: jax.Array,
     periph_grid: int = 8,
     visited_mask: Optional[jax.Array] = None,
+    task_feat: Optional[jax.Array] = None,
+    use_topdown_gain: bool = False,
 ) -> Tuple[jax.Array, jax.Array]:
     """Two-stream retina returning (vis_fovea, vis_periph), each (B, d_model)."""
-    return fovea_forward(params, patches), periph_forward(
-        params, images, pos, periph_grid=periph_grid, visited_mask=visited_mask
+    return (
+        fovea_forward(
+            params, patches, task_feat=task_feat, use_topdown_gain=use_topdown_gain
+        ),
+        periph_forward(
+            params,
+            images,
+            pos,
+            periph_grid=periph_grid,
+            visited_mask=visited_mask,
+            task_feat=task_feat,
+            use_topdown_gain=use_topdown_gain,
+        ),
     )
 
 
@@ -569,11 +636,18 @@ def agent_step(
     visited_mask: Optional[jax.Array] = None,
 ) -> Tuple[NetworkState, Tuple[jax.Array, jax.Array, jax.Array, jax.Array]]:
     """Run one fixation (steps_per_token CT-MHSA settling steps) and return readouts."""
+    task_feat = params.task_embed[task_idx]
     vis_fovea, vis_periph = retina_forward(
-        params, images, patches, pos, periph_grid=hp.periph_grid, visited_mask=visited_mask
+        params,
+        images,
+        patches,
+        pos,
+        periph_grid=hp.periph_grid,
+        visited_mask=visited_mask,
+        task_feat=task_feat,
+        use_topdown_gain=hp.use_topdown_gain,
     )
     pos_feat = 0.35 * np.tanh(pos @ params.pos_embed_w + params.pos_embed_b)
-    task_feat = params.task_embed[task_idx]
 
     B = images.shape[0]
     N = params.core.C.shape[0]
@@ -624,7 +698,18 @@ def agent_step(
         return (v - m) / s
 
     fef_activity = _norm_vec(final_y[:, IDX_R_FEF, :])
-    saccade_mu = hp.saccade_max_step * np.tanh(fef_activity @ params.head_saccade_w + params.head_saccade_b)
+    if hp.action_mode == "delta":
+        saccade_out = hp.saccade_max_step * np.tanh(
+            fef_activity @ params.head_saccade_w + params.head_saccade_b
+        )
+    elif hp.action_mode == "tanh_abs":
+        saccade_out = np.clip(fef_activity @ params.head_saccade_w + params.head_saccade_b, -3.0, 3.0)
+    elif hp.action_mode == "grid64":
+        pcip_activity = _norm_vec(final_y[:, IDX_R_PCIP, :])
+        pri_in = np.concatenate([fef_activity, pcip_activity], axis=-1)
+        saccade_out = pri_in @ params.head_priority_w + params.head_priority_b
+    else:
+        raise ValueError(f"Unknown action_mode: {hp.action_mode!r}")
 
     tci_activity = _norm_vec(final_y[:, IDX_R_TCI, :])
     pfc_activity = _norm_vec(final_y[:, IDX_R_PFC, :])
@@ -634,7 +719,7 @@ def agent_step(
     cca_activity = _norm_vec(final_y[:, IDX_R_CCA, :])
     value = (cca_activity @ params.head_value_w + params.head_value_b).squeeze(-1)
 
-    return final_state, (logits, saccade_mu, value, surprise_trace)
+    return final_state, (logits, saccade_out, value, surprise_trace)
 
 
 def save_checkpoint(

@@ -27,7 +27,12 @@ from vbjax.app.visual_search.model import (
     sample_connectome,
     save_checkpoint,
 )
-from vbjax.app.visual_search.train import TrainConfig, make_loss_fn, make_rollout
+from vbjax.app.visual_search.train import (
+    TrainConfig,
+    make_loss_fn,
+    make_passive_rollout,
+    make_rollout,
+)
 
 
 def test_zero_step0_fovea_and_zero_peripheral_leakage():
@@ -57,6 +62,11 @@ def test_zero_step0_fovea_and_zero_peripheral_leakage():
     assert bool(np.array_equal(
         periph_forward(params, img_h, pos0[:1], visited_mask=dummy_vis),
         periph_forward(params, img_v, pos0[:1], visited_mask=dummy_vis),
+    ))
+    tf = params.task_embed[np.array([2], dtype=np.int32)]
+    assert bool(np.array_equal(
+        periph_forward(params, img_h, pos0[:1], visited_mask=dummy_vis, task_feat=tf, use_topdown_gain=True),
+        periph_forward(params, img_v, pos0[:1], visited_mask=dummy_vis, task_feat=tf, use_topdown_gain=True),
     ))
 
 
@@ -160,3 +170,47 @@ def test_checkpoint_roundtrip():
         assert np.array_equal(l2, lags)
         assert np.allclose(p2.conn_mu, params.conn_mu)
         assert extra["tag"] == "test"
+
+
+def test_ablation_action_modes_topdown_and_passive_rollout():
+    c_anat, lengths, _ = load_right_connectome(38)
+    batch = generate_batch(jax.random.PRNGKey(10), batch_size=4, n_objects=4, search_mode="conjunction")
+
+    # 1. tanh_abs and grid64 action modes + top-down gain produce valid non-zero policy grads
+    for mode in ("tanh_abs", "grid64"):
+        hp_m = default_visual_search_hp(steps_per_token=3, action_mode=mode, use_topdown_gain=True)
+        params_m, state_proto, lags = init_visual_search(hp_m, jax.random.PRNGKey(11), c_anat, lengths)
+        state = make_fresh_state(state_proto, batch_size=4)
+        rollout = make_rollout(hp_m, n_saccades=3, deterministic=False)
+        loss_fn = make_loss_fn(rollout, hp_m, TrainConfig(ent_coef=0.02))
+
+        def pol_loss(p):
+            _, aux = loss_fn(p, state, lags, batch.images, batch.task_ids, batch.labels, jax.random.PRNGKey(12), np.array(1.0))
+            return aux["policy_loss"] - 0.02 * aux["entropy"]
+
+        grads = jax.grad(pol_loss)(params_m)
+        if mode == "tanh_abs":
+            assert float(np.linalg.norm(grads.head_saccade_w)) > 1e-6
+        else:
+            assert float(np.linalg.norm(grads.head_priority_w)) > 1e-6
+
+        opt = make_optimizer(params_m, 1e-2, hp=hp_m)
+        ost = opt.init(params_m)
+        full_grads = jax.grad(lambda p: loss_fn(p, state, lags, batch.images, batch.task_ids, batch.labels, jax.random.PRNGKey(13), np.array(1.0))[0])(params_m)
+        upd, _ = opt.update(full_grads, ost, params_m)
+        new_p = optax.apply_updates(params_m, upd)
+        assert np.array_equal(new_p.core.W_K, params_m.core.W_K)
+        assert not np.allclose(new_p.cue_periph_w, params_m.cue_periph_w)
+
+    # 2. Passive rollout matches shape (B, T+1, 2) and yields clean classification gradients
+    hp_p = default_visual_search_hp(steps_per_token=3, use_topdown_gain=True)
+    params_p, state_proto, lags = init_visual_search(hp_p, jax.random.PRNGKey(14), c_anat, lengths)
+    state = make_fresh_state(state_proto, batch_size=4)
+    passive_rollout = make_passive_rollout(hp_p)
+    pos0 = np.zeros((4, 1, 2), dtype=np.float32)
+    scanpaths = np.concatenate([pos0, batch.object_coords, pos0], axis=1)  # (4, 6, 2)
+    logits_all, kl = jax.jit(passive_rollout)(
+        params_p, state, lags, batch.images, batch.task_ids, scanpaths, jax.random.PRNGKey(15)
+    )
+    assert logits_all.shape == (4, 6, 2)
+    assert float(kl) > 0.0
