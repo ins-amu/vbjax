@@ -179,13 +179,22 @@ def compute_projections(
         q = jax.nn.relu(q)
 
     if norm_kq:
-        k = k / (np.linalg.norm(k, axis=-1, keepdims=True) + 1e-3)
-        q = q / (np.linalg.norm(q, axis=-1, keepdims=True) + 1e-3)
+        k_norm = np.sqrt(np.sum(k * k, axis=-1, keepdims=True) + 1e-12)
+        q_norm = np.sqrt(np.sum(q * q, axis=-1, keepdims=True) + 1e-12)
+        k = k / (k_norm + 1e-3)
+        q = q / (q_norm + 1e-3)
 
     return q, k, v
 
 
-def update_memory_l23(state: NetworkState, k: jax.Array, v: jax.Array, hp: Hyperparameters) -> Tuple[NetworkState, jax.Array]:
+def update_memory_l23(
+    state: NetworkState,
+    k: jax.Array,
+    v: jax.Array,
+    hp: Hyperparameters,
+    u_override: Optional[jax.Array] = None,
+    leak_override: Optional[jax.Array] = None,
+) -> Tuple[NetworkState, jax.Array]:
     """
     Update memory M using the paper's recurrent key-value update (eq. 1, Alg. 1).
       M_t = M_{t-1} + (dt/tau) * ( v_t phi(k_t)^T - g_ell * M_{t-1} )
@@ -195,8 +204,12 @@ def update_memory_l23(state: NetworkState, k: jax.Array, v: jax.Array, hp: Hyper
     # v: (B, N, H, Dv)
     # M: (B, N, H, Dv, Dk)
 
-    u = hp.memory_update_rate  # dt/tau
-    g = hp.leak  # g_ell
+    u = hp.memory_update_rate if u_override is None else u_override  # dt/tau (scalar or (N,))
+    g = hp.leak if leak_override is None else leak_override          # g_ell (scalar or (N,))
+    if np.ndim(u) == 1:
+        u = u[None, :, None, None, None]
+    if np.ndim(g) == 1:
+        g = g[None, :, None, None, None]
 
     if getattr(hp, "delta_rule", 0):
         # Delta-rule / error-gated write: store only the retrieval RESIDUAL
@@ -214,8 +227,8 @@ def update_memory_l23(state: NetworkState, k: jax.Array, v: jax.Array, hp: Hyper
     delta_M = u * (target - g * state.M)
     M_new = state.M + delta_M
 
-    # Surprise: Frobenius norm over last two dims (Dv, Dk); shape (B, N, H)
-    surprise = np.linalg.norm(delta_M, axis=(-2, -1))
+    # Smooth Frobenius norm so autodiff at delta_M == 0 stays finite (0.0 instead of NaN)
+    surprise = np.sqrt(np.sum(delta_M * delta_M, axis=(-2, -1)) + 1e-12)
 
     return state._replace(M=M_new), surprise
 
@@ -242,7 +255,14 @@ def aggregate_heads(o: jax.Array, params: CTMHSAParams) -> jax.Array:
         return np.einsum('bnhv,nhvd->bnd', o, params.W_Y)
     return np.einsum('bnhv,hvd->bnd', o, params.W_Y)
 
-def mhsa_step(params: CTMHSAParams, state: NetworkState, x: jax.Array, hp: Hyperparameters) -> Tuple[NetworkState, jax.Array, jax.Array]:
+def mhsa_step(
+    params: CTMHSAParams,
+    state: NetworkState,
+    x: jax.Array,
+    hp: Hyperparameters,
+    u_override: Optional[jax.Array] = None,
+    leak_override: Optional[jax.Array] = None,
+) -> Tuple[NetworkState, jax.Array, jax.Array]:
     """
     Single time step of MHSA block (paper eqs. 1-3).
     Returns: state, y, surprise
@@ -250,7 +270,9 @@ def mhsa_step(params: CTMHSAParams, state: NetworkState, x: jax.Array, hp: Hyper
     q, k, v = compute_projections(params, x, act=hp.act, norm_kq=hp.norm_kq)
 
     # Update Memory (L2/3)
-    state_new, surprise = update_memory_l23(state, k, v, hp)
+    state_new, surprise = update_memory_l23(
+        state, k, v, hp, u_override=u_override, leak_override=leak_override
+    )
 
     # Retrieve (L5) via apical afferent matrix A
     o = retrieve_query_l5(params, state_new, q)

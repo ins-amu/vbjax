@@ -88,9 +88,12 @@ def make_rollout(
     n_saccades: int = 6,
     deterministic: bool = False,
     deterministic_conn: Optional[bool] = None,
+    lesion_mask: Optional[jax.Array] = None,
+    return_traces: bool = False,
 ):
     """Build JIT-friendly active rollout function over T saccades + final fixation."""
     det_conn = deterministic if deterministic_conn is None else deterministic_conn
+    is_precue = getattr(hp, "cue_mode", "persistent") == "transient_precue"
 
     def rollout_fn(
         params: VisualSearchParams,
@@ -99,6 +102,8 @@ def make_rollout(
         images: jax.Array,
         task_ids: jax.Array,
         key: Optional[jax.Array],
+        prior_new_mean_override: Optional[jax.Array] = None,
+        new_edge_scale_override: Optional[jax.Array] = None,
     ):
         B = images.shape[0]
         if key is None:
@@ -108,9 +113,36 @@ def make_rollout(
             k_conn, k_scan = jax.random.split(key, 2)
 
         c_batch, kl_conn = sample_connectome(
-            params, hp, k_conn, B, deterministic=det_conn
+            params,
+            hp,
+            k_conn,
+            B,
+            deterministic=det_conn,
+            prior_new_mean_override=prior_new_mean_override,
+            new_edge_scale_override=new_edge_scale_override,
         )
         pos_init = np.zeros((B, 2), dtype=np.float32)
+        state_start = init_state
+        if is_precue:
+            blank_imgs = np.zeros_like(images)
+            blank_patches = np.zeros((B, hp.patch_size, hp.patch_size, 3), dtype=np.float32)
+            state_start, _ = agent_step(
+                params,
+                init_state,
+                blank_imgs,
+                blank_patches,
+                pos_init,
+                task_ids,
+                c_batch,
+                lags,
+                hp,
+                visited_mask=None,
+                cue_scale=1.0,
+                lesion_mask=lesion_mask,
+                return_traces=False,
+            )
+        cue_search = 0.0 if is_precue else 1.0
+
         cell_w = images.shape[2] // hp.periph_grid
         coords_1d = (
             (np.arange(hp.periph_grid, dtype=np.float32) * cell_w + cell_w * 0.5 + 0.5)
@@ -133,9 +165,25 @@ def make_rollout(
             )
             visited_now = jax.lax.stop_gradient(np.maximum(visited, cur_foot))
             patches = extract_patches(images, pos, hp.patch_size)
-            new_state, (logits, mu, value, surprise) = agent_step(
-                params, state, images, patches, pos, task_ids, c_batch, lags, hp, visited_mask=visited_now
+            step_res = agent_step(
+                params,
+                state,
+                images,
+                patches,
+                pos,
+                task_ids,
+                c_batch,
+                lags,
+                hp,
+                visited_mask=visited_now,
+                cue_scale=cue_search,
+                lesion_mask=lesion_mask,
+                return_traces=return_traces,
             )
+            if return_traces:
+                new_state, (logits, mu, value, surprise), (x_tr, y_tr) = step_res
+            else:
+                new_state, (logits, mu, value, surprise) = step_res
 
             if hp.action_mode == "delta":
                 if deterministic:
@@ -180,7 +228,7 @@ def make_rollout(
             else:
                 raise ValueError(f"Unknown action_mode: {hp.action_mode!r}")
 
-            return (new_state, next_pos, visited_now, k), (
+            base_out = (
                 logits,
                 mu_out,
                 action,
@@ -189,18 +237,35 @@ def make_rollout(
                 value,
                 surprise,
             )
+            if return_traces:
+                return (new_state, next_pos, visited_now, k), base_out + (x_tr, y_tr)
+            return (new_state, next_pos, visited_now, k), base_out
 
-        (state_T, pos_T, visited_end, _), (
-            logits_seq,
-            mu_seq,
-            actions_seq,
-            pos_seq,
-            log_probs_seq,
-            values_seq,
-            surprise_seq,
-        ) = jax.lax.scan(
-            step_body, (init_state, pos_init, visited_init, k_scan), np.arange(n_saccades)
+        (state_T, pos_T, visited_end, _), scan_seq = jax.lax.scan(
+            step_body, (state_start, pos_init, visited_init, k_scan), np.arange(n_saccades)
         )
+        if return_traces:
+            (
+                logits_seq,
+                mu_seq,
+                actions_seq,
+                pos_seq,
+                log_probs_seq,
+                values_seq,
+                surprise_seq,
+                x_tr_seq,
+                y_tr_seq,
+            ) = scan_seq
+        else:
+            (
+                logits_seq,
+                mu_seq,
+                actions_seq,
+                pos_seq,
+                log_probs_seq,
+                values_seq,
+                surprise_seq,
+            ) = scan_seq
 
         # Final observation fixation at pos_T (no subsequent saccade taken)
         foot_T = np.exp(
@@ -212,9 +277,25 @@ def make_rollout(
         )
         visited_T = jax.lax.stop_gradient(np.maximum(visited_end, foot_T))
         patches_T = extract_patches(images, pos_T, hp.patch_size)
-        _, (logits_T, _, value_T, surprise_T) = agent_step(
-            params, state_T, images, patches_T, pos_T, task_ids, c_batch, lags, hp, visited_mask=visited_T
+        fin_res = agent_step(
+            params,
+            state_T,
+            images,
+            patches_T,
+            pos_T,
+            task_ids,
+            c_batch,
+            lags,
+            hp,
+            visited_mask=visited_T,
+            cue_scale=cue_search,
+            lesion_mask=lesion_mask,
+            return_traces=return_traces,
         )
+        if return_traces:
+            _, (logits_T, _, value_T, surprise_T), (x_tr_T, y_tr_T) = fin_res
+        else:
+            _, (logits_T, _, value_T, surprise_T) = fin_res
 
         # Transpose (T, B, ...) -> (B, T, ...)
         logits_seq = np.transpose(logits_seq, (1, 0, 2))
@@ -230,7 +311,7 @@ def make_rollout(
         values_all = np.concatenate([values_seq, value_T[:, None]], axis=1)
         surprise_all = np.concatenate([surprise_seq, surprise_T[:, None, :, :, :]], axis=1)
 
-        return (
+        out = (
             logits_all,
             mu_seq,
             actions_seq,
@@ -240,6 +321,13 @@ def make_rollout(
             surprise_all,
             kl_conn,
         )
+        if return_traces:
+            x_tr_seq = np.transpose(x_tr_seq, (1, 0, 2, 3, 4))
+            y_tr_seq = np.transpose(y_tr_seq, (1, 0, 2, 3, 4))
+            x_all = np.concatenate([x_tr_seq, x_tr_T[:, None, :, :, :]], axis=1)
+            y_all = np.concatenate([y_tr_seq, y_tr_T[:, None, :, :, :]], axis=1)
+            return out + (x_all, y_all)
+        return out
 
     return rollout_fn
 
@@ -247,8 +335,11 @@ def make_rollout(
 def make_passive_rollout(
     hp: VisualSearchHyperparameters,
     deterministic_conn: bool = False,
+    lesion_mask: Optional[jax.Array] = None,
+    return_traces: bool = False,
 ):
     """Build JIT-friendly forced-scanpath passive rollout over scanpaths (B, T+1, 2)."""
+    is_precue = getattr(hp, "cue_mode", "persistent") == "transient_precue"
 
     def passive_rollout_fn(
         params: VisualSearchParams,
@@ -258,11 +349,39 @@ def make_passive_rollout(
         task_ids: jax.Array,
         scanpaths: jax.Array,
         key: Optional[jax.Array],
+        prior_new_mean_override: Optional[jax.Array] = None,
     ):
         B = images.shape[0]
         c_batch, kl_conn = sample_connectome(
-            params, hp, key, B, deterministic=deterministic_conn
+            params,
+            hp,
+            key,
+            B,
+            deterministic=deterministic_conn,
+            prior_new_mean_override=prior_new_mean_override,
         )
+        state_start = init_state
+        if is_precue:
+            blank_imgs = np.zeros_like(images)
+            blank_patches = np.zeros((B, hp.patch_size, hp.patch_size, 3), dtype=np.float32)
+            pos_zero = np.zeros((B, 2), dtype=np.float32)
+            state_start, _ = agent_step(
+                params,
+                init_state,
+                blank_imgs,
+                blank_patches,
+                pos_zero,
+                task_ids,
+                c_batch,
+                lags,
+                hp,
+                visited_mask=None,
+                cue_scale=1.0,
+                lesion_mask=lesion_mask,
+                return_traces=False,
+            )
+        cue_search = 0.0 if is_precue else 1.0
+
         cell_w = images.shape[2] // hp.periph_grid
         coords_1d = (
             (np.arange(hp.periph_grid, dtype=np.float32) * cell_w + cell_w * 0.5 + 0.5)
@@ -282,15 +401,36 @@ def make_passive_rollout(
             )
             visited_now = jax.lax.stop_gradient(np.maximum(visited, cur_foot))
             patches = extract_patches(images, pos_t, hp.patch_size)
-            new_state, (logits, _, _, _) = agent_step(
-                params, state, images, patches, pos_t, task_ids, c_batch, lags, hp, visited_mask=visited_now
+            step_res = agent_step(
+                params,
+                state,
+                images,
+                patches,
+                pos_t,
+                task_ids,
+                c_batch,
+                lags,
+                hp,
+                visited_mask=visited_now,
+                cue_scale=cue_search,
+                lesion_mask=lesion_mask,
+                return_traces=return_traces,
             )
+            if return_traces:
+                new_state, (logits, _, _, surprise), (x_tr, y_tr) = step_res
+                return (new_state, visited_now), (logits, surprise, x_tr, y_tr)
+            new_state, (logits, _, _, _) = step_res
             return (new_state, visited_now), logits
 
         scan_prefix = np.transpose(scanpaths[:, :-1, :], (1, 0, 2))
-        (state_T, visited_end), logits_seq = jax.lax.scan(
-            step_body, (init_state, visited_init), scan_prefix
+        (state_T, visited_end), scan_out = jax.lax.scan(
+            step_body, (state_start, visited_init), scan_prefix
         )
+        if return_traces:
+            logits_seq, surprise_seq, x_tr_seq, y_tr_seq = scan_out
+        else:
+            logits_seq = scan_out
+
         pos_T = scanpaths[:, -1, :]
         foot_T = np.exp(
             -12.0
@@ -301,9 +441,36 @@ def make_passive_rollout(
         )
         visited_T = jax.lax.stop_gradient(np.maximum(visited_end, foot_T))
         patches_T = extract_patches(images, pos_T, hp.patch_size)
-        _, (logits_T, _, _, _) = agent_step(
-            params, state_T, images, patches_T, pos_T, task_ids, c_batch, lags, hp, visited_mask=visited_T
+        fin_res = agent_step(
+            params,
+            state_T,
+            images,
+            patches_T,
+            pos_T,
+            task_ids,
+            c_batch,
+            lags,
+            hp,
+            visited_mask=visited_T,
+            cue_scale=cue_search,
+            lesion_mask=lesion_mask,
+            return_traces=return_traces,
         )
+        if return_traces:
+            _, (logits_T, _, _, surprise_T), (x_tr_T, y_tr_T) = fin_res
+            logits_all = np.concatenate([np.transpose(logits_seq, (1, 0, 2)), logits_T[:, None, :]], axis=1)
+            surprise_all = np.concatenate(
+                [np.transpose(surprise_seq, (1, 0, 2, 3, 4)), surprise_T[:, None, :, :, :]], axis=1
+            )
+            x_all = np.concatenate(
+                [np.transpose(x_tr_seq, (1, 0, 2, 3, 4)), x_tr_T[:, None, :, :, :]], axis=1
+            )
+            y_all = np.concatenate(
+                [np.transpose(y_tr_seq, (1, 0, 2, 3, 4)), y_tr_T[:, None, :, :, :]], axis=1
+            )
+            return logits_all, kl_conn, surprise_all, x_all, y_all
+
+        _, (logits_T, _, _, _) = fin_res
         logits_seq = np.transpose(logits_seq, (1, 0, 2))
         logits_all = np.concatenate([logits_seq, logits_T[:, None, :]], axis=1)
         return logits_all, kl_conn
@@ -325,9 +492,11 @@ def photoreceptor_cls_loss(
     one_hot = jax.nn.one_hot(labels, n_classes)
     one_hot_seq = np.broadcast_to(one_hot[:, None, :], logits_all.shape)
     ce_post = optax.softmax_cross_entropy(logits=logits_all, labels=one_hot_seq)[:, 1:]
-    w_end = 0.15 + 1.85 * ever_seen[:, -1:]
+    end_boost = 2.35 if n_classes > 2 else 1.85
+    mid_boost = 0.15 if n_classes > 2 else 0.45
+    w_end = 0.15 + end_boost * ever_seen[:, -1:]
     if ce_post.shape[1] > 1:
-        w_mid = 0.05 + 0.45 * ever_seen[:, :-1]
+        w_mid = 0.05 + mid_boost * ever_seen[:, :-1]
         w_post = np.concatenate([w_mid, w_end], axis=1)
     else:
         w_post = w_end
@@ -365,10 +534,16 @@ def make_passive_loss_fn(
         scanpaths: jax.Array,
         key: jax.Array,
         kl_scale: jax.Array,
+        prior_new_mean_override: Optional[jax.Array] = None,
     ):
-        logits_all, kl_conn = passive_rollout_fn(
-            params, init_state, lags, images, task_ids, scanpaths, key
-        )
+        if prior_new_mean_override is not None:
+            logits_all, kl_conn = passive_rollout_fn(
+                params, init_state, lags, images, task_ids, scanpaths, key, prior_new_mean_override
+            )
+        else:
+            logits_all, kl_conn = passive_rollout_fn(
+                params, init_state, lags, images, task_ids, scanpaths, key
+            )
         patches_next = jax.vmap(lambda p_t: extract_patches(images, p_t, hp.patch_size))(
             scanpaths[:, 1:].transpose(1, 0, 2)
         )
@@ -401,12 +576,19 @@ def make_loss_fn(rollout_fn, hp: VisualSearchHyperparameters, cfg: TrainConfig):
         key: jax.Array,
         kl_scale: jax.Array,
         min_log_std: Optional[jax.Array] = None,
+        prior_new_mean_override: Optional[jax.Array] = None,
     ):
         params_eff = (
             params._replace(saccade_log_std=np.maximum(params.saccade_log_std, min_log_std))
             if min_log_std is not None
             else params
         )
+        if prior_new_mean_override is not None:
+            rollout_res = rollout_fn(
+                params_eff, init_state, lags, images, task_ids, key, prior_new_mean_override
+            )
+        else:
+            rollout_res = rollout_fn(params_eff, init_state, lags, images, task_ids, key)
         (
             logits_all,
             _mu_seq,
@@ -416,7 +598,7 @@ def make_loss_fn(rollout_fn, hp: VisualSearchHyperparameters, cfg: TrainConfig):
             values_all,
             _surprise_all,
             kl_conn,
-        ) = rollout_fn(params_eff, init_state, lags, images, task_ids, key)
+        ) = rollout_res[:8]
 
         # Extract retinal patches strictly along executed gaze trajectory (no oracle)
         patches_next = jax.vmap(

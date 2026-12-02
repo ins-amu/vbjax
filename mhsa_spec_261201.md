@@ -290,3 +290,87 @@ All metrics below were measured on `g3` (`NVIDIA RTX A4000`, `512` evaluation ep
 
 - **Scientific summary for TVB modeling**: With strictly frozen random `(W_K, W_V)` and zero artificial connectome shortcuts, Feature Search learns parallel pop-out (`Probe B = +0.966`, flat latency `Step1 = 1.38` on `N=8`, `99.8%` on `N=4`, `96.1%` zero-shot on `N=8`). In Conjunction Search—where `16x16` peripheral averaging preserves object color/presence while blurring fine Ring vs. Square contour differences—the agent displays classic serial search scaling (`Step1: 2.08 -> 2.84`, `AccHit: 92.2%–100.0%`). Variational connectome KL regularization consistently identifies `rV1 -> rPCS` (`SNR 1.98–2.25`), `rPFCDL -> rCCA` (`SNR 2.02–2.70`), and small (`w ~ 0.00125`, `SNR 1.79–1.87`) non-anatomical `rV1 -> rFEF` facilitation.
 
+---
+
+## 8. Differentiable Neurological Forward Monitors (`forward_monitors.py`)
+
+Implemented cleanly on `vbjax.monitor.{make_gain, make_bold, make_cov, make_offline}` and `vbjax.neural_mass.bold_default_theta` (`centres.txt`, `average_orientations.txt`, `areas.txt`, `cortical.txt`):
+
+### 8.1 Smooth Autodiff Norms (`ct_mhsa.py` & `forward_monitors.py`)
+To guarantee finite gradients even at initial micro-steps when unstimulated cortical nodes have $x_{t,n} = 0$ or $\Delta M_{t,n}^h = 0$ (where unregularized `linalg.norm` differentiates to `0/0 = NaN` and triggers `0 * NaN` in `conn_mu`), differentiable vector/Frobenius norms use epsilon-smoothed squares:
+$$\|\tilde{z}\|_{2,\epsilon} = \sqrt{\sum z_i^2 + \epsilon}, \qquad \epsilon = 10^{-8}\; (\text{vectors}) \;\text{or}\; 10^{-12}\; (\Delta M,\; k/q).$$
+
+### 8.2 EEG Current-Dipole Forward Monitor (`dt = 5.0 ms` / `200 Hz`)
+1. **Cortical Surface Geometry & ALS 10-20 Lead-Field $G \in \mathbb{R}^{12 \times N}$**:
+   - Uses `connectivity_76` ALS axes (`X`: Posterior$\to$Anterior, `Y`: Right$\to$Left, `Z`: Inferior$\to$Superior) with 12 standard electrodes (`Oz, O2, O1, PO8, PO7, P4, Pz, CPz, Cz, FCz, F4, Fz`) around head radius $R \approx 95\text{ mm}$, softening $d_0 = 20\text{ mm}$, cortical indicator $\text{cortical}_n \in \{0, 1\}$, normalized positive surface areas $\text{area}_n / \overline{\text{area}}$ (`rCC[37]`, `lCC[75]` have zero area $\implies$ zero column in $G$), and un-normalized averaged dipole orientation vectors $\vec{o}_n$:
+     $$G_{c, n} \propto \text{cortical}_n \cdot \frac{\text{area}_n}{\overline{\text{area}}} \cdot \frac{(\vec{r}_c - \vec{r}_n) \cdot \vec{o}_n}{\|\vec{r}_c - \vec{r}_n\|_2^3 + d_0^3}.$$
+2. **Signed Two-Compartment Laminar Dipole (`compute_laminar_dipole`)**:
+   $$J_{\tau, n} = \frac{1}{\sqrt{d_{\text{model}}}} \left[ 0.35 \|\tilde{x}_{\tau, n}\|_{2} + \sum_{d=1}^{d_{\text{model}}} (y_{\tau, n, d} - x_{\tau, n, d}) - 0.45 \sum_{h=0}^{H-1} s_{\tau, n, h} \right], \qquad V_{\tau} = G J_{\tau}.$$
+
+### 8.3 Balloon-Windkessel BOLD & Welford FC Monitor (`integrate_bold_and_fc`)
+- **Critical Time-Unit Rule**: `bold_dfun` time constants (`tau_s=0.65, tau_f=0.41, tau_o=0.98`) are in **seconds**, so `make_bold((N,), dt_sec, bold_default_theta)` MUST receive `dt_sec = dt_ms * 1e-3 = 0.005`!
+- **Strictly Bounded Non-Negative Metabolic Drive**:
+  $$u^{\text{BOLD}}_{\tau, n} = 1.2 \tanh\!\left(\frac{0.25 \|\tilde{x}_{\tau, n}\|_2 + 0.50 \|\widetilde{y_{\tau, n} - 0.5 \bar{y}_n}\|_2 + 0.25 \sum_h s_{\tau, n, h}}{\sqrt{d_{\text{model}}}}\right) \in [0, 1.2).$$
+  Keeping $u^{\text{BOLD}}_{\tau,n} \in [0, 1.2)$ ensures hemodynamic inflow $f > 0$ at all integration steps (preventing `NaN` in fractional powers $v^{1/\alpha}$ and $(1 - e_0)^{1/f}$).
+- **Welford FC (`make_cov`) Zero-Variance Guard**: Guard the Pearson denominator with `sqrt(maximum(outer(cii, cii), 1e-12))` and exclude zero-area subcortical/callosal nodes (`active_mask = cortical & (area > 0)`) when computing eigenmode spectra ($r_1 = \lambda_1 / \sum_k \lambda_k$, effective rank $\exp(-\sum_k p_k \ln p_k)$) and structure-function correlation $r(\text{FC}, C_{\text{sym}})$.
+
+---
+
+## 9. Neurobiological Homotopy & Cortical Timescale Hierarchy
+
+1. **Hierarchical Cortical Timescales (`timescale_mode="hierarchical"`)**:
+   `make_cortical_timescale_vectors(hp)` maps each cortical region $n$ to an anatomical hierarchy index $h_n \in [0, 1]$ (`rV1/rV2/A1/S1` $\le 0.10$, `rTCI/rPCIP/rPCS` $\ge 0.70$, `rPFCDL/rCCA/rFEF` $\ge 0.92$), yielding 1-D vector overrides `u_override = 0.50 - 0.18 h_n` and `leak_override = exp((1 - h_n) ln 0.22 + h_n ln 0.012)` passed to `update_memory_l23`. Early sensory cortices clear rapidly (`leak ~ 0.18–0.22`), while prefrontal cortex retains active memory across fixations (`leak ~ 0.012`).
+2. **Smooth Annealed Homotopy (`new_edge_scale_override`, `compute_neuro_homotopy_losses`)**:
+   - Shifting `prior_new_mean` to `-12.5` while holding `kl_beta=5e-3` inflates KL to ~`3.5e4` and throttles Adam gradients under `clip_by_global_norm(1.0)`.
+   - Instead, `sample_connectome` exposes `new_edge_scale_override` ($s_{\text{new}} \in [0, 1]$) scaling non-anatomical edge weights and KL masks smoothly to `0.0`:
+     - **Stage 1**: Zero-oracle passive babbling (`1500` steps at `batch=64`, `N=4`).
+     - **Stage 2A**: Active RL on distractor-present curricula (`[2, 4, 4]`), ramping `s_new: 1.0 -> 0.0`, `kl_w: 1e-4 -> 8e-4`, metabolic sparsity $\lambda_{\text{met}} = 0 \to 0.025$ ($\mathbb{E}[|y|] + 0.35\,\mathbb{E}[s]$).
+     - **Stage 2B**: Hold pure anatomical routing ($s_{\text{new}} = 0.0$) and ramp differentiable forward regularization $\eta_{\text{neuro}} = 0 \to 0.20$:
+       $$\mathcal{L}_{\text{neuro}} = \text{mean}_{\text{off}}(R_{\text{syn}}^2) - 0.25\, r(R_{\text{syn}}, C_{\text{sym}}) + 0.05\,\mathbb{E}[(\Delta_k V)^2] + 0.02\,\mathbb{E}[\text{ReLU}(\text{RMS}(V) - 0.5)^2].$$
+
+---
+
+## 10. Cognitive Task Extensions & `76`-Region Bilateral Architecture
+
+1. **Bit-Exact Zero-Leakage Magnocellular Radial Periphery (`use_periph_radial=True`)**:
+   Augments the `8x8` peripheral PointNet from `15` to `17` channels with integer-exact normalized radial 2nd and 4th moments $(\mu_{r^2}/40,\; \mu_{r^4}/2000)$ computed around each occupied cell's pixel centroid $(\bar{x}_c, \bar{y}_c)$. Because `5x1` Horizontal and `1x5` Vertical bars have identical integer squared-distance multisets `{0, 1, 1, 4, 4}`, `periph_forward` output remains **bit-identical** (`max|periph(H) - periph(V)| == 0.0`, verified by `np.array_equal`) while cleanly separating Ring vs. Square geometry.
+2. **3-Class Target-Absent Trials (`target_present_prob < 1.0`)**: Adds label `2 = Absent` and replaces index `0` with a distractor when absent (`target_coords = [-2, -2]`); `photoreceptor_cls_loss` uses reduced intermediate weights `mid_boost = 0.15` (`end_boost = 2.35`) when `n_classes > 2` to prevent premature Step-1 `Absent` guessing bias.
+3. **Transient Pre-Cue Working Memory (`cue_mode="transient_precue"`)**: Runs 1 blank-screen pre-cue fixation (`cue_scale = 1.0`) to load `task_embed` into persistent `CT-MHSA` state `M` and sets `cue_scale = 0.0` across all active search fixations `t = 0..T`.
+4. **Full `76`-Region Bilateral Hemifield Architecture (`bilateral_mode=True`)**: Loads all `76` regions (`weights[:76, :76]`), projects contralateral periphery (`hemifield_filter="left"` $\to$ `rV1[35]`, `"right"` $\to$ `lV1[73]`) and smooth midline-weighted fovea, projects `pos_feat` into bilateral `PCIP`, `task_feat` into bilateral `PFCDL`, and concatenates bilateral `FEF`/`TCI+PFCDL`/`CCA` readouts. Supports runtime cortical lesion masking (`lesion_mask` multiplying `core_input`, `x_t`, and `y`).
+
+---
+
+## 11. Validated Empirical Benchmarks: Tracks 3, 2, & 1 (`g3` GPU, 2026-12-01/02)
+
+### 11.1 Track 3 — EEG FRP, Continuous BOLD/FC, & Progressive Homotopy (`runs/track3_neuro/`)
+- **EEG FRP (`K=20, 100ms`, `N=4`, `vsearch_feature_v2`)**: Occipito-parietal `PO8` Target-Hit waveform diverges positively (`N2pc` diff peak `90.0 ms`); centro-parietal `CPz` shows late `Hit - Dist = +0.0011` and correlates positively with single-fixation belief gain (`r(CPP, dp_true) = +0.124`).
+- **Continuous BOLD (`87.5 s`, `dt_sec=0.005`)**: On unconstrained `vsearch_feature_v2`, synchronous trial-locked firing keeps BOLD largely global even under `metabolic` drive (`r1_frac = 0.904`, `eff_rank = 1.64`, `r(FC, C_anat) = +0.116`, vs. `surprise_global` `0.926 / 1.44`). Differentiable biophysical regularization in Part 3.2 cures this rank-1 collapse directly inside the microcircuit:
+
+| Homotopy Arm (Feature, `256` ep) | `AccT` (`N=4`) | `Hit12` (`N=4`) | `AccT` (`N=8`) | `Probe B cos` | `max_new_edge` | `mean|y|` | `BOLD r1_frac` | `BOLD eff_rank` | `r(FC, C_anat)` |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Arm 3A: Unconstrained 2-Stage** | **0.965** | **0.863** | **0.902** | `+0.844` | `1.28e-3` | `0.0832` | `0.908` | `1.59` | `+0.165` |
+| **Arm 3B: Hard Cold-Start (No Homotopy)** | `0.746` | `0.512` | `0.730` | `+0.743` | **`0.00e+00`** | **`0.0282`** | **`0.391`** | **`7.16`** | **`+0.588`** |
+| **Arm 3C: Annealed Neuro Homotopy** | **0.867** | **0.711** | **0.801** | **`+0.847`** | **`0.00e+00`** | `0.0412` | `0.593` | `4.82` | `+0.405` |
+
+### 11.2 Track 2 — Harder Cognitive Regimes (`runs/track2_tasks/`, `512` / `256` ep)
+- **Exp 2A (Conjunction Search Upgrade, `T=8`, zero orientation leak `0.000000`)**: Adding Magnocellular Radial Periphery + Top-Down Gain (`conj_radial_topdown`) boosts `Conjunction N=4` from baseline `AccT = 0.631 / Hit12 = 0.252` (`Probe B = -0.052`) to **`AccT = 0.752 / Hit12 = 0.482`** (`Probe B = +0.344`), and `N=8` from `0.613 / 0.236` to **`0.707 / 0.379`**.
+- **Exp 2B (3-Class Target-Absent, `50%` prevalence, `T=8`)**: Parallel peripheral exclusion enables instant `Absent` detection in `feat_3class` (`N=4 Acc=0.768`, `Abs=1.000`, `stop_absent=1.02`, slope `-0.008`), whereas radial-guided `conj_3class_guided` (`N=8 Acc=0.645, Abs=0.960`) shows steeper `N`-dependent evidence modulation than blind serial (`0.498`).
+- **Exp 2C (Transient Pre-Cue WM, `cue_scale=0` during search, `N=4 / N=8`)**:
+  - `precue_uniform_fast` (`leak=0.22`): **`N=4 AccT=0.602, Hit12=0.258` | `N=8 AccT=0.516, Hit12=0.160`** | `rPFCDL ||M||_t6/||M||_cue = 0.203`
+  - `precue_uniform_std` (`leak=0.05`): **`N=4 AccT=0.977, Hit12=0.914` | `N=8 AccT=0.930, Hit12=0.793`** | `||M||_t6/||M||_cue = 0.294`
+  - `precue_hierarchical_wm`: **`N=4 AccT=0.969, Hit12=0.918` | `N=8 AccT=0.922, Hit12=0.840`** | **`||M||_t6/||M||_cue = 0.622`** (`2.1x` persistence).
+
+### 11.3 Track 1 — Structural Sensitivity, Virtual Lesions, & 76-Region Bilateral Neglect (`runs/track1_structure/`)
+- **Exp 1A (Topology at `N=4 / N=8`, `256` ep)**: `topo_var_tvb` (`0.992 / 0.938`), `topo_erdos_renyi` (`0.977 / 0.887`), `topo_maslov_sneppen` (`0.895 / 0.828`), `topo_fixed_tvb` (`0.820 / 0.746`), and `topo_pathway_severed` (`0.496 / 0.516`, `Hit12=0.098 / 0.074`). Random ER shortcuts ease direct `V1 -> FEF/PFC` communication compared to clustered empirical TVB tracts, while cutting V1/V2 efferents destroys search.
+- **Exp 1B (Conduction Velocity on Pure Fixed TVB, `N=4`, `K=16`)**: Slowing $v_c$ from `20 / 10 -> 5 -> 2.5 -> 1.5 mm/ms` monotonically lowers `AccT` (`0.875 -> 0.844 -> 0.836 -> 0.797`), lowers `Hit12` (`0.672 / 0.664 -> 0.625 -> 0.602 -> 0.594`), increases `Step1` (`3.29 / 3.33 -> 3.58 -> 4.05 -> 4.14`), and jumps frontal `F4` EEG peak latency from **`5 ms` (`v_c >= 10`) to `80 ms` (`v_c <= 5.0`)**; `600`-step adaptation at `v_c=2.5` recovers `AccT` (`0.836 -> 0.863`).
+- **Exp 1C (Virtual Cortical Lesions — `512` ep, Double Dissociation)**:
+  - `Intact`: Active `AccT=0.830, Hit12=0.594` | Forced `Probe A = 1.000`
+  - `Ventral rTCI [31]` (**Visual Agnosia**): **Spares `Hit12=0.609`**, collapses `AccT=0.496` & `Probe A=0.492`
+  - `Dorsal rPCIP+rPCS [14,16]` (**Optic Ataxia**): Drops `Hit12=0.396`, **spares `Probe A=1.000`**
+  - `Oculomotor rFEF [7]` (**Oculomotor Apraxia**): Drops `Hit12=0.000`, **spares `Probe A=1.000`**
+  - `Executive rPFCDL [18]`: `AccT=0.604, Hit12=0.326, Probe A=0.578`
+  - `Primary Visual rV1 [35]`: `AccT=0.496, Hit12=0.125, Probe A=0.516`
+  - Silencing `rV2+rPCIP` (`Hit12=0.375`): `500`-step `plastic_var_conn_recovery` reaches `Hit12=0.574` vs `0.523` for fixed-connectome recovery.
+- **Exp 1D (`76`-Region Bilateral Contralateral Neglect, `512` ep)**: `Intact` exhibits left-hemifield exploration bias (`Left Hit12=0.289, Right Hit12=0.037, Mean Gaze X=-0.556`) with symmetric bilateral `PO8/PO7` contralateral N2pc (`+0.0328` left targets, `+0.0368` right targets). `Right_Dorsal_Lesion` produces contralesional left neglect (`Left Hit12: 0.289 -> 0.066`), shifts mean gaze rightward (`-0.556 -> +0.005`), and collapses left-target `PO8-PO7` lateralization (`+0.0328 -> +0.0035`) while amplifying right-target lateralization (`+0.0605`). `Left_Dorsal_Lesion` zeroes right-hemifield foveation (`0.000`) and shifts gaze further leftward (`-0.617`).
+
+
