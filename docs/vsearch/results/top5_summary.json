@@ -1,0 +1,890 @@
+{
+  "ds003500": {
+    "name": "Response inhibition and selective attention in adults and children with and without ADHD",
+    "license": "CC0-1.0",
+    "doi": "10.18112/openneuro.ds003500.v1.2.0",
+    "in_preproc": "True",
+    "n_qc_runs": 223,
+    "n_subjects": 38,
+    "median_n_volumes": 156.0,
+    "min_max_volumes": [
+      156,
+      156
+    ],
+    "mean_fd_median": 0.1017468555114981,
+    "tr_unique_s": [
+      3.0
+    ],
+    "tasks_catalog": [
+      {
+        "task": "Conj19Sel",
+        "n_runs": 37,
+        "task_type": "task"
+      },
+      {
+        "task": "Conj1Inh",
+        "n_runs": 37,
+        "task_type": "task"
+      },
+      {
+        "task": "Conj9Inh",
+        "n_runs": 37,
+        "task_type": "task"
+      },
+      {
+        "task": "Feat19Sel",
+        "n_runs": 37,
+        "task_type": "task"
+      },
+      {
+        "task": "Feat1Inh",
+        "n_runs": 37,
+        "task_type": "task"
+      },
+      {
+        "task": "Feat9Inh",
+        "n_runs": 38,
+        "task_type": "task"
+      }
+    ],
+    "n_conn_schaefer10017n_corr": 223,
+    "fc_eff_rank_overall_mean": 20.622570307265484,
+    "fc_r1_frac_overall_mean": 0.30289627322096724,
+    "fc_by_task": {
+      "Conj19Sel": {
+        "n_fc_matrices": 37,
+        "eff_rank_mean": 21.01797258531725,
+        "eff_rank_std": 6.4099031671805315,
+        "r1_frac_mean": 0.2935145512595967,
+        "r1_frac_std": 0.1067265509172804,
+        "mean_abs_fc": 0.2847471937939927
+      },
+      "Conj1Inh": {
+        "n_fc_matrices": 37,
+        "eff_rank_mean": 21.767284161335713,
+        "eff_rank_std": 6.877580810453527,
+        "r1_frac_mean": 0.28859820337057746,
+        "r1_frac_std": 0.11209874673433406,
+        "mean_abs_fc": 0.28139887307141276
+      },
+      "Conj9Inh": {
+        "n_fc_matrices": 37,
+        "eff_rank_mean": 19.968308474566484,
+        "eff_rank_std": 6.116355883909127,
+        "r1_frac_mean": 0.30930527272752995,
+        "r1_frac_std": 0.10653960859274544,
+        "mean_abs_fc": 0.298229740680875
+      },
+      "Feat19Sel": {
+        "n_fc_matrices": 37,
+        "eff_rank_mean": 22.226193067189808,
+        "eff_rank_std": 7.7404475177272625,
+        "r1_frac_mean": 0.2789293489336746,
+        "r1_frac_std": 0.08589941263978206,
+        "mean_abs_fc": 0.2709242570641878
+      },
+      "Feat1Inh": {
+        "n_fc_matrices": 37,
+        "eff_rank_mean": 18.62536878843565,
+        "eff_rank_std": 6.807174687942119,
+        "r1_frac_mean": 0.3401238288465259,
+        "r1_frac_std": 0.1243942795263066,
+        "mean_abs_fc": 0.32745887621029
+      },
+      "Feat9Inh": {
+        "n_fc_matrices": 38,
+        "eff_rank_mean": 20.143249386235286,
+        "eff_rank_std": 6.562485638671277,
+        "r1_frac_mean": 0.3068009036361374,
+        "r1_frac_std": 0.11045718709577776,
+        "mean_abs_fc": 0.29820733242913294
+      }
+    },
+    "timeseries_samples_extracted": [
+      {
+        "file": "sub-213_task-Conj19Sel_acq-a_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          156
+        ],
+        "std_mean": 0.9967896938323975
+      },
+      {
+        "file": "sub-213_task-Conj1Inh_acq-a_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          156
+        ],
+        "std_mean": 0.9967896938323975
+      },
+      {
+        "file": "sub-213_task-Conj9Inh_acq-a_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          156
+        ],
+        "std_mean": 0.9967896938323975
+      },
+      {
+        "file": "sub-213_task-Feat19Sel_acq-b_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          156
+        ],
+        "std_mean": 0.9967896938323975
+      },
+      {
+        "file": "sub-213_task-Feat1Inh_acq-b_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          156
+        ],
+        "std_mean": 0.9967896938323975
+      },
+      {
+        "file": "sub-213_task-Feat9Inh_acq-b_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          156
+        ],
+        "std_mean": 0.9967896938323975
+      }
+    ],
+    "bids_events_downloaded": {
+      "root_files": [
+        "README",
+        "dataset_description.json",
+        "participants.json",
+        "participants.tsv",
+        "task-Conj19Sel_bold.json",
+        "task-Conj1Inh_bold.json",
+        "task-Conj9Inh_bold.json",
+        "task-Feat19Sel_bold.json",
+        "task-Feat1Inh_bold.json",
+        "task-Feat9Inh_bold.json"
+      ],
+      "sample_events": [
+        "sub-213_task-Conj19Sel_acq-a_events.tsv",
+        "sub-213_task-Conj1Inh_acq-a_events.tsv",
+        "sub-213_task-Conj9Inh_acq-a_events.tsv",
+        "sub-213_task-Feat19Sel_acq-b_events.tsv",
+        "sub-213_task-Feat1Inh_acq-b_events.tsv",
+        "sub-213_task-Feat9Inh_acq-b_events.tsv"
+      ]
+    }
+  },
+  "ds000119": {
+    "name": "Maturational Changes in Anterior Cingulate and Frontoparietal Recruitment Support the Development of Error Processing and Inhibitory Control (Antistate)",
+    "license": "PDDL-1.0",
+    "doi": "",
+    "in_preproc": "True",
+    "n_qc_runs": 279,
+    "n_subjects": 72,
+    "median_n_volumes": 244.0,
+    "min_max_volumes": [
+      244,
+      244
+    ],
+    "mean_fd_median": 0.15582352858839316,
+    "tr_unique_s": [
+      1.5
+    ],
+    "tasks_catalog": [
+      {
+        "task": "visualguidedsaccade",
+        "n_runs": 279,
+        "task_type": "task"
+      }
+    ],
+    "n_conn_schaefer10017n_corr": 279,
+    "fc_eff_rank_overall_mean": 13.350321368077323,
+    "fc_r1_frac_overall_mean": 0.3784212785422473,
+    "fc_by_task": {
+      "visualguidedsaccade": {
+        "n_fc_matrices": 279,
+        "eff_rank_mean": 13.350321368077323,
+        "eff_rank_std": 4.082369211426687,
+        "r1_frac_mean": 0.3784212785422473,
+        "r1_frac_std": 0.1190169579571594,
+        "mean_abs_fc": 0.3673985520891819
+      }
+    },
+    "timeseries_samples_extracted": [
+      {
+        "file": "sub-01_task-visualguidedsaccade_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          244
+        ],
+        "std_mean": 0.9979485869407654
+      },
+      {
+        "file": "sub-01_task-visualguidedsaccade_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          244
+        ],
+        "std_mean": 0.9979485869407654
+      },
+      {
+        "file": "sub-01_task-visualguidedsaccade_run-03_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          244
+        ],
+        "std_mean": 0.9979485869407654
+      },
+      {
+        "file": "sub-01_task-visualguidedsaccade_run-04_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          241
+        ],
+        "std_mean": 0.9979231357574463
+      },
+      {
+        "file": "sub-02_task-visualguidedsaccade_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          244
+        ],
+        "std_mean": 0.9979485869407654
+      },
+      {
+        "file": "sub-02_task-visualguidedsaccade_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          244
+        ],
+        "std_mean": 0.9979485869407654
+      }
+    ],
+    "bids_events_downloaded": {
+      "root_files": [
+        "README",
+        "dataset_description.json",
+        "participants.tsv",
+        "task-visualguidedsaccade_bold.json"
+      ],
+      "sample_events": [
+        "sub-01_task-visualguidedsaccade_run-01_events.tsv",
+        "sub-01_task-visualguidedsaccade_run-02_events.tsv",
+        "sub-01_task-visualguidedsaccade_run-03_events.tsv"
+      ]
+    }
+  },
+  "ds000121": {
+    "name": "Immaturities in Reward Processing and Its Influence on Inhibitory Control in Adolescence (Ring Reward)",
+    "license": "PDDL-1.0",
+    "doi": "",
+    "in_preproc": "True",
+    "n_qc_runs": 106,
+    "n_subjects": 28,
+    "median_n_volumes": 202.0,
+    "min_max_volumes": [
+      202,
+      216
+    ],
+    "mean_fd_median": 0.15160501845360203,
+    "tr_unique_s": [
+      1.5
+    ],
+    "tasks_catalog": [
+      {
+        "task": "incentiveantisaccade",
+        "n_runs": 106,
+        "task_type": "task"
+      }
+    ],
+    "n_conn_schaefer10017n_corr": 106,
+    "fc_eff_rank_overall_mean": 13.13919492037791,
+    "fc_r1_frac_overall_mean": 0.3603767224737323,
+    "fc_by_task": {
+      "incentiveantisaccade": {
+        "n_fc_matrices": 106,
+        "eff_rank_mean": 13.13919492037791,
+        "eff_rank_std": 3.6486758484753468,
+        "r1_frac_mean": 0.3603767224737323,
+        "r1_frac_std": 0.11219737050051411,
+        "mean_abs_fc": 0.35317479608193886
+      }
+    },
+    "timeseries_samples_extracted": [
+      {
+        "file": "sub-01_task-incentiveantisaccade_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          192
+        ],
+        "std_mean": 0.9973924160003662
+      },
+      {
+        "file": "sub-01_task-incentiveantisaccade_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          191
+        ],
+        "std_mean": 0.9973785877227783
+      },
+      {
+        "file": "sub-01_task-incentiveantisaccade_run-03_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          167
+        ],
+        "std_mean": 0.997001588344574
+      },
+      {
+        "file": "sub-01_task-incentiveantisaccade_run-04_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          181
+        ],
+        "std_mean": 0.9972335696220398
+      },
+      {
+        "file": "sub-02_task-incentiveantisaccade_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          202
+        ],
+        "std_mean": 0.9975215196609497
+      },
+      {
+        "file": "sub-02_task-incentiveantisaccade_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          202
+        ],
+        "std_mean": 0.9975215196609497
+      }
+    ],
+    "bids_events_downloaded": {
+      "root_files": [
+        "README",
+        "dataset_description.json",
+        "participants.tsv",
+        "task-incentiveantisaccade_bold.json"
+      ],
+      "sample_events": [
+        "sub-01_task-incentiveantisaccade_run-01_events.tsv",
+        "sub-01_task-incentiveantisaccade_run-02_events.tsv",
+        "sub-01_task-incentiveantisaccade_run-03_events.tsv"
+      ]
+    }
+  },
+  "ds001634": {
+    "name": "Visual working memory: Study one Task fMRI and Behavioural response",
+    "license": "CC-BY-4.0",
+    "doi": "10.18112/openneuro.ds001634.v1.0.1",
+    "in_preproc": "True",
+    "n_qc_runs": 57,
+    "n_subjects": 19,
+    "median_n_volumes": 343.0,
+    "min_max_volumes": [
+      334,
+      357
+    ],
+    "mean_fd_median": 0.07623181490902581,
+    "tr_unique_s": [
+      2.0
+    ],
+    "tasks_catalog": [
+      {
+        "task": "WM",
+        "n_runs": 57,
+        "task_type": "task"
+      }
+    ],
+    "n_conn_schaefer10017n_corr": 57,
+    "fc_eff_rank_overall_mean": 15.42344525822422,
+    "fc_r1_frac_overall_mean": 0.2951413898476454,
+    "fc_by_task": {
+      "WM": {
+        "n_fc_matrices": 57,
+        "eff_rank_mean": 15.42344525822422,
+        "eff_rank_std": 3.2243215613623484,
+        "r1_frac_mean": 0.2951413898476454,
+        "r1_frac_std": 0.08773430310825733,
+        "mean_abs_fc": 0.2990723675803134
+      }
+    },
+    "timeseries_samples_extracted": [
+      {
+        "file": "sub-01_task-WM_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          338
+        ],
+        "std_mean": 0.9985197186470032
+      },
+      {
+        "file": "sub-01_task-WM_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          336
+        ],
+        "std_mean": 0.9985108375549316
+      },
+      {
+        "file": "sub-01_task-WM_run-03_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          341
+        ],
+        "std_mean": 0.9985327124595642
+      },
+      {
+        "file": "sub-02_task-WM_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          332
+        ],
+        "std_mean": 0.9984927177429199
+      },
+      {
+        "file": "sub-02_task-WM_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          342
+        ],
+        "std_mean": 0.9985368847846985
+      },
+      {
+        "file": "sub-02_task-WM_run-03_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          347
+        ],
+        "std_mean": 0.9985580444335938
+      }
+    ],
+    "bids_events_downloaded": {
+      "root_files": [
+        "README",
+        "dataset_description.json"
+      ],
+      "sample_events": [
+        "sub-01_task-WM_run-01_events.tsv",
+        "sub-01_task-WM_run-02_events.tsv",
+        "sub-01_task-WM_run-03_events.tsv"
+      ]
+    }
+  },
+  "ds001635": {
+    "name": "Visual working memory: Study two Task fMRI and Behavioural response",
+    "license": "CC-BY-4.0",
+    "doi": "10.18112/openneuro.ds001635.v1.0.1",
+    "in_preproc": "True",
+    "n_qc_runs": 48,
+    "n_subjects": 16,
+    "median_n_volumes": 317.0,
+    "min_max_volumes": [
+      298,
+      335
+    ],
+    "mean_fd_median": 0.07937116071059733,
+    "tr_unique_s": [
+      2.0
+    ],
+    "tasks_catalog": [
+      {
+        "task": "WM",
+        "n_runs": 48,
+        "task_type": "task"
+      }
+    ],
+    "n_conn_schaefer10017n_corr": 48,
+    "fc_eff_rank_overall_mean": 15.55467583735784,
+    "fc_r1_frac_overall_mean": 0.30937146366002005,
+    "fc_by_task": {
+      "WM": {
+        "n_fc_matrices": 48,
+        "eff_rank_mean": 15.55467583735784,
+        "eff_rank_std": 3.527999650203063,
+        "r1_frac_mean": 0.30937146366002005,
+        "r1_frac_std": 0.09675444106113455,
+        "mean_abs_fc": 0.3109755453964074
+      }
+    },
+    "timeseries_samples_extracted": [
+      {
+        "file": "sub-01_task-WM_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          306
+        ],
+        "std_mean": 0.9983646869659424
+      },
+      {
+        "file": "sub-01_task-WM_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          301
+        ],
+        "std_mean": 0.9983375668525696
+      },
+      {
+        "file": "sub-01_task-WM_run-03_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          298
+        ],
+        "std_mean": 0.9983207583427429
+      },
+      {
+        "file": "sub-02_task-WM_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          316
+        ],
+        "std_mean": 0.9984163641929626
+      },
+      {
+        "file": "sub-02_task-WM_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          312
+        ],
+        "std_mean": 0.9983961582183838
+      },
+      {
+        "file": "sub-02_task-WM_run-03_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          316
+        ],
+        "std_mean": 0.9984163641929626
+      }
+    ],
+    "bids_events_downloaded": {
+      "root_files": [
+        "README",
+        "dataset_description.json"
+      ],
+      "sample_events": [
+        "sub-01_task-WM_run-01_events.tsv",
+        "sub-01_task-WM_run-02_events.tsv",
+        "sub-01_task-WM_run-03_events.tsv"
+      ]
+    }
+  },
+  "ds001715": {
+    "name": "Dissociable neural mechanisms track evidence accumulation for selection of attention versus action",
+    "license": "not_stated",
+    "doi": "",
+    "in_preproc": "True",
+    "n_qc_runs": 408,
+    "n_subjects": 34,
+    "median_n_volumes": 160.0,
+    "min_max_volumes": [
+      160,
+      161
+    ],
+    "mean_fd_median": 0.10482460242759611,
+    "tr_unique_s": [
+      2.4
+    ],
+    "tasks_catalog": [
+      {
+        "task": "dts",
+        "n_runs": 408,
+        "task_type": "task"
+      }
+    ],
+    "n_conn_schaefer10017n_corr": 408,
+    "fc_eff_rank_overall_mean": 16.097105210902644,
+    "fc_r1_frac_overall_mean": 0.3355383324022339,
+    "fc_by_task": {
+      "dts": {
+        "n_fc_matrices": 408,
+        "eff_rank_mean": 16.097105210902644,
+        "eff_rank_std": 5.232464350917149,
+        "r1_frac_mean": 0.3355383324022339,
+        "r1_frac_std": 0.1251470026599978,
+        "mean_abs_fc": 0.3297624685892872
+      }
+    },
+    "timeseries_samples_extracted": [
+      {
+        "file": "sub-01_task-dts_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          160
+        ],
+        "std_mean": 0.9968701004981995
+      },
+      {
+        "file": "sub-01_task-dts_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          156
+        ],
+        "std_mean": 0.9967896938323975
+      },
+      {
+        "file": "sub-01_task-dts_run-03_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          150
+        ],
+        "std_mean": 0.9966609477996826
+      },
+      {
+        "file": "sub-01_task-dts_run-04_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          150
+        ],
+        "std_mean": 0.9966610074043274
+      },
+      {
+        "file": "sub-01_task-dts_run-05_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          153
+        ],
+        "std_mean": 0.9967266917228699
+      },
+      {
+        "file": "sub-01_task-dts_run-06_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          146
+        ],
+        "std_mean": 0.9965693950653076
+      }
+    ],
+    "bids_events_downloaded": {
+      "root_files": [
+        "dataset_description.json",
+        "task-dts_bold.json"
+      ],
+      "sample_events": [
+        "sub-01_task-dts_run-01_events.tsv",
+        "sub-01_task-dts_run-02_events.tsv",
+        "sub-01_task-dts_run-03_events.tsv"
+      ]
+    }
+  },
+  "ds001907": {
+    "name": "ANT: Healthy aging and Parkinson's disease",
+    "license": "CC0-1.0",
+    "doi": "10.18112/openneuro.ds001907.v3.2.0",
+    "in_preproc": "True",
+    "n_qc_runs": 126,
+    "n_subjects": 9,
+    "median_n_volumes": 149.0,
+    "min_max_volumes": [
+      149,
+      300
+    ],
+    "mean_fd_median": 0.11790021194455481,
+    "tr_unique_s": [
+      2.4
+    ],
+    "tasks_catalog": [
+      {
+        "task": "ANT",
+        "n_runs": 108,
+        "task_type": "task"
+      },
+      {
+        "task": "rest",
+        "n_runs": 18,
+        "task_type": "rest"
+      }
+    ],
+    "n_conn_schaefer10017n_corr": 108,
+    "fc_eff_rank_overall_mean": 18.77208043027807,
+    "fc_r1_frac_overall_mean": 0.260371592051276,
+    "fc_by_task": {
+      "ANT": {
+        "n_fc_matrices": 108,
+        "eff_rank_mean": 18.77208043027807,
+        "eff_rank_std": 3.879279535423417,
+        "r1_frac_mean": 0.260371592051276,
+        "r1_frac_std": 0.06947753710136165,
+        "mean_abs_fc": 0.2650130777447312
+      }
+    },
+    "timeseries_samples_extracted": [
+      {
+        "file": "sub-RC4101_ses-1_task-ANT_run-1_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          149
+        ],
+        "std_mean": 0.9966384768486023
+      },
+      {
+        "file": "sub-RC4101_ses-1_task-ANT_run-2_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          149
+        ],
+        "std_mean": 0.9966384768486023
+      },
+      {
+        "file": "sub-RC4101_ses-1_task-ANT_run-3_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          149
+        ],
+        "std_mean": 0.9966384768486023
+      },
+      {
+        "file": "sub-RC4101_ses-1_task-ANT_run-4_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          149
+        ],
+        "std_mean": 0.9966384768486023
+      },
+      {
+        "file": "sub-RC4101_ses-1_task-ANT_run-5_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          149
+        ],
+        "std_mean": 0.9966384768486023
+      },
+      {
+        "file": "sub-RC4101_ses-1_task-ANT_run-6_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          149
+        ],
+        "std_mean": 0.9966384768486023
+      }
+    ],
+    "bids_events_downloaded": {
+      "root_files": [
+        "README",
+        "dataset_description.json",
+        "task-ANT_bold.json",
+        "task-rest_bold.json"
+      ],
+      "sample_events": [
+        "sub-RC4101_ses-1_task-ANT_run-1_events.tsv",
+        "sub-RC4101_ses-1_task-ANT_run-2_events.tsv",
+        "sub-RC4101_ses-1_task-ANT_run-3_events.tsv"
+      ]
+    }
+  },
+  "ds000116": {
+    "name": "Auditory and Visual Oddball EEG-fMRI",
+    "license": "not_stated",
+    "doi": "",
+    "in_preproc": "True",
+    "n_qc_runs": 101,
+    "n_subjects": 17,
+    "median_n_volumes": 170.0,
+    "min_max_volumes": [
+      170,
+      170
+    ],
+    "mean_fd_median": 0.12371571700517506,
+    "tr_unique_s": [
+      2.0
+    ],
+    "tasks_catalog": [
+      {
+        "task": "auditoryoddballwithbuttonresponsetotargetstimuli",
+        "n_runs": 51,
+        "task_type": "task"
+      },
+      {
+        "task": "visualoddballwithbuttonresponsetotargetstimuli",
+        "n_runs": 51,
+        "task_type": "task"
+      }
+    ],
+    "n_conn_schaefer10017n_corr": 101,
+    "fc_eff_rank_overall_mean": 19.101872250585274,
+    "fc_r1_frac_overall_mean": 0.2876456530860081,
+    "fc_by_task": {
+      "auditoryoddballwithbuttonresponsetotargetstimuli": {
+        "n_fc_matrices": 50,
+        "eff_rank_mean": 18.823158817291258,
+        "eff_rank_std": 5.408142956217599,
+        "r1_frac_mean": 0.2895880930947138,
+        "r1_frac_std": 0.09415578826065545,
+        "mean_abs_fc": 0.28566965609788897
+      },
+      "visualoddballwithbuttonresponsetotargetstimuli": {
+        "n_fc_matrices": 51,
+        "eff_rank_mean": 19.37512071459901,
+        "eff_rank_std": 5.523138468808896,
+        "r1_frac_mean": 0.28574130013629656,
+        "r1_frac_std": 0.1044159431622635,
+        "mean_abs_fc": 0.28484685572923396
+      }
+    },
+    "timeseries_samples_extracted": [
+      {
+        "file": "sub-01_task-auditoryoddballwithbuttonresponsetotargetstimuli_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          170
+        ],
+        "std_mean": 0.9970544576644897
+      },
+      {
+        "file": "sub-01_task-auditoryoddballwithbuttonresponsetotargetstimuli_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          170
+        ],
+        "std_mean": 0.9970544576644897
+      },
+      {
+        "file": "sub-01_task-auditoryoddballwithbuttonresponsetotargetstimuli_run-03_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          167
+        ],
+        "std_mean": 0.9970014691352844
+      },
+      {
+        "file": "sub-01_task-visualoddballwithbuttonresponsetotargetstimuli_run-01_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          170
+        ],
+        "std_mean": 0.9970544576644897
+      },
+      {
+        "file": "sub-01_task-visualoddballwithbuttonresponsetotargetstimuli_run-02_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          170
+        ],
+        "std_mean": 0.9970544576644897
+      },
+      {
+        "file": "sub-01_task-visualoddballwithbuttonresponsetotargetstimuli_run-03_atlas-schaefer10017n_desc-preproc_timeseries.nii.gz",
+        "shape": [
+          100,
+          168
+        ],
+        "std_mean": 0.997019350528717
+      }
+    ],
+    "bids_events_downloaded": {
+      "root_files": [
+        "README",
+        "dataset_description.json",
+        "participants.tsv",
+        "task-auditoryoddballwithbuttonresponsetotargetstimuli_bold.json",
+        "task-visualoddballwithbuttonresponsetotargetstimuli_bold.json"
+      ],
+      "sample_events": [
+        "sub-01_task-auditoryoddballwithbuttonresponsetotargetstimuli_run-01_events.tsv",
+        "sub-01_task-auditoryoddballwithbuttonresponsetotargetstimuli_run-02_events.tsv",
+        "sub-01_task-auditoryoddballwithbuttonresponsetotargetstimuli_run-03_events.tsv",
+        "sub-01_task-visualoddballwithbuttonresponsetotargetstimuli_run-01_events.tsv"
+      ]
+    }
+  }
+}

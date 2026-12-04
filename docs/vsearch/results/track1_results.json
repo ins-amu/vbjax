@@ -1,0 +1,553 @@
+{
+  "exp1a_topologies": {
+    "topo_var_tvb": [
+      {
+        "n_objects": 1,
+        "acc_T": 0.93359375,
+        "hit12": 0.875,
+        "step1": 2.875,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.927536231884058,
+        "acc_right": 0.940677966101695,
+        "hit12_left": 0.8695652173913043,
+        "hit12_right": 0.8813559322033898,
+        "mean_gaze_x": 0.10994347184896469
+      },
+      {
+        "n_objects": 2,
+        "acc_T": 0.97265625,
+        "hit12": 0.8828125,
+        "step1": 2.5703125,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.9615384615384616,
+        "acc_right": 0.9841269841269841,
+        "hit12_left": 0.9,
+        "hit12_right": 0.8650793650793651,
+        "mean_gaze_x": 0.17091649770736694
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.9921875,
+        "hit12": 0.921875,
+        "step1": 2.015625,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.991304347826087,
+        "acc_right": 0.9929078014184397,
+        "hit12_left": 0.9043478260869565,
+        "hit12_right": 0.9361702127659575,
+        "mean_gaze_x": 0.2432660311460495
+      },
+      {
+        "n_objects": 8,
+        "acc_T": 0.9375,
+        "hit12": 0.8359375,
+        "step1": 2.2421875,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.9312977099236641,
+        "acc_right": 0.944,
+        "hit12_left": 0.7938931297709924,
+        "hit12_right": 0.88,
+        "mean_gaze_x": 0.20626087486743927
+      }
+    ],
+    "topo_fixed_tvb": [
+      {
+        "n_objects": 1,
+        "acc_T": 0.9296875,
+        "hit12": 0.77734375,
+        "step1": 3.1484375,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.9202898550724637,
+        "acc_right": 0.940677966101695,
+        "hit12_left": 0.6956521739130435,
+        "hit12_right": 0.8728813559322034,
+        "mean_gaze_x": -0.0607399083673954
+      },
+      {
+        "n_objects": 2,
+        "acc_T": 0.8828125,
+        "hit12": 0.66015625,
+        "step1": 3.5,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.8923076923076924,
+        "acc_right": 0.873015873015873,
+        "hit12_left": 0.6615384615384615,
+        "hit12_right": 0.6587301587301587,
+        "mean_gaze_x": 0.017740095034241676
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.8203125,
+        "hit12": 0.58984375,
+        "step1": 3.61328125,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.8347826086956521,
+        "acc_right": 0.8085106382978723,
+        "hit12_left": 0.6,
+        "hit12_right": 0.5815602836879432,
+        "mean_gaze_x": 0.06940671801567078
+      },
+      {
+        "n_objects": 8,
+        "acc_T": 0.74609375,
+        "hit12": 0.48046875,
+        "step1": 4.05859375,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.7251908396946565,
+        "acc_right": 0.768,
+        "hit12_left": 0.45038167938931295,
+        "hit12_right": 0.512,
+        "mean_gaze_x": 0.1301807463169098
+      }
+    ],
+    "topo_maslov_sneppen": [
+      {
+        "n_objects": 1,
+        "acc_T": 0.953125,
+        "hit12": 0.8671875,
+        "step1": 2.796875,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.9420289855072463,
+        "acc_right": 0.9661016949152542,
+        "hit12_left": 0.8695652173913043,
+        "hit12_right": 0.864406779661017,
+        "mean_gaze_x": 0.011700388975441456
+      },
+      {
+        "n_objects": 2,
+        "acc_T": 0.96875,
+        "hit12": 0.84375,
+        "step1": 2.66796875,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.9692307692307692,
+        "acc_right": 0.9682539682539683,
+        "hit12_left": 0.8307692307692308,
+        "hit12_right": 0.8571428571428571,
+        "mean_gaze_x": 0.0067981332540512085
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.89453125,
+        "hit12": 0.7578125,
+        "step1": 2.75,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.8956521739130435,
+        "acc_right": 0.8936170212765957,
+        "hit12_left": 0.7652173913043478,
+        "hit12_right": 0.75177304964539,
+        "mean_gaze_x": 0.0431491918861866
+      },
+      {
+        "n_objects": 8,
+        "acc_T": 0.828125,
+        "hit12": 0.59765625,
+        "step1": 3.48046875,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.816793893129771,
+        "acc_right": 0.84,
+        "hit12_left": 0.648854961832061,
+        "hit12_right": 0.544,
+        "mean_gaze_x": -0.03139488026499748
+      }
+    ],
+    "topo_erdos_renyi": [
+      {
+        "n_objects": 1,
+        "acc_T": 0.83203125,
+        "hit12": 0.6328125,
+        "step1": 3.51953125,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.8260869565217391,
+        "acc_right": 0.8389830508474576,
+        "hit12_left": 0.6376811594202898,
+        "hit12_right": 0.6271186440677966,
+        "mean_gaze_x": -0.08976665884256363
+      },
+      {
+        "n_objects": 2,
+        "acc_T": 0.96484375,
+        "hit12": 0.875,
+        "step1": 2.50390625,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.9461538461538461,
+        "acc_right": 0.9841269841269841,
+        "hit12_left": 0.823076923076923,
+        "hit12_right": 0.9285714285714286,
+        "mean_gaze_x": -0.1311064064502716
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.9765625,
+        "hit12": 0.94140625,
+        "step1": 1.8359375,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.9652173913043478,
+        "acc_right": 0.9858156028368794,
+        "hit12_left": 0.9304347826086956,
+        "hit12_right": 0.950354609929078,
+        "mean_gaze_x": -0.12089457362890244
+      },
+      {
+        "n_objects": 8,
+        "acc_T": 0.88671875,
+        "hit12": 0.80859375,
+        "step1": 2.58984375,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.8396946564885496,
+        "acc_right": 0.936,
+        "hit12_left": 0.7557251908396947,
+        "hit12_right": 0.864,
+        "mean_gaze_x": -0.08655484765768051
+      }
+    ],
+    "topo_pathway_severed": [
+      {
+        "n_objects": 1,
+        "acc_T": 0.52734375,
+        "hit12": 0.09375,
+        "step1": 5.64453125,
+        "probe_a_target_acc": 0.5,
+        "probe_a_mem_acc": 0.4296875,
+        "acc_left": 0.5434782608695652,
+        "acc_right": 0.5084745762711864,
+        "hit12_left": 0.07246376811594203,
+        "hit12_right": 0.11864406779661017,
+        "mean_gaze_x": 0.07767543196678162
+      },
+      {
+        "n_objects": 2,
+        "acc_T": 0.50390625,
+        "hit12": 0.10546875,
+        "step1": 5.578125,
+        "probe_a_target_acc": 0.484375,
+        "probe_a_mem_acc": 0.453125,
+        "acc_left": 0.5076923076923077,
+        "acc_right": 0.5,
+        "hit12_left": 0.1076923076923077,
+        "hit12_right": 0.10317460317460317,
+        "mean_gaze_x": 0.10545488446950912
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.49609375,
+        "hit12": 0.09765625,
+        "step1": 5.62890625,
+        "probe_a_target_acc": 0.484375,
+        "probe_a_mem_acc": 0.453125,
+        "acc_left": 0.46956521739130436,
+        "acc_right": 0.5177304964539007,
+        "hit12_left": 0.08695652173913043,
+        "hit12_right": 0.10638297872340426,
+        "mean_gaze_x": 0.06222967430949211
+      },
+      {
+        "n_objects": 8,
+        "acc_T": 0.515625,
+        "hit12": 0.07421875,
+        "step1": 5.671875,
+        "probe_a_target_acc": 0.484375,
+        "probe_a_mem_acc": 0.453125,
+        "acc_left": 0.5572519083969466,
+        "acc_right": 0.472,
+        "hit12_left": 0.08396946564885496,
+        "hit12_right": 0.064,
+        "mean_gaze_x": 0.07163450866937637
+      }
+    ]
+  },
+  "exp1b_velocity": {
+    "velocity_sweep": [
+      {
+        "tag": "vc_1.5",
+        "v_c": 1.5,
+        "acc_T": 0.796875,
+        "hit12": 0.59375,
+        "step1": 4.140625,
+        "o2_peak_ms": 80.0,
+        "f4_peak_ms": 80.0
+      },
+      {
+        "tag": "vc_2.5",
+        "v_c": 2.5,
+        "acc_T": 0.8359375,
+        "hit12": 0.6015625,
+        "step1": 4.046875,
+        "o2_peak_ms": 80.0,
+        "f4_peak_ms": 80.0
+      },
+      {
+        "tag": "vc_5.0",
+        "v_c": 5.0,
+        "acc_T": 0.84375,
+        "hit12": 0.625,
+        "step1": 3.578125,
+        "o2_peak_ms": 80.0,
+        "f4_peak_ms": 80.0
+      },
+      {
+        "tag": "vc_10.0_base",
+        "v_c": 10.0,
+        "acc_T": 0.875,
+        "hit12": 0.6640625,
+        "step1": 3.328125,
+        "o2_peak_ms": 80.0,
+        "f4_peak_ms": 5.0
+      },
+      {
+        "tag": "vc_20.0",
+        "v_c": 20.0,
+        "acc_T": 0.875,
+        "hit12": 0.671875,
+        "step1": 3.2890625,
+        "o2_peak_ms": 75.0,
+        "f4_peak_ms": 5.0
+      },
+      {
+        "tag": "vc_inf_instant",
+        "v_c": 1000.0,
+        "acc_T": 0.875,
+        "hit12": 0.671875,
+        "step1": 3.2890625,
+        "o2_peak_ms": 75.0,
+        "f4_peak_ms": 5.0
+      },
+      {
+        "tag": "shuffled_lengths",
+        "v_c": 10.0,
+        "acc_T": 0.859375,
+        "hit12": 0.6328125,
+        "step1": 3.3828125,
+        "o2_peak_ms": 80.0,
+        "f4_peak_ms": 5.0
+      }
+    ],
+    "demyelination_recovery": {
+      "n_objects": 4,
+      "acc_T": 0.86328125,
+      "hit12": 0.59375,
+      "step1": 4.046875,
+      "probe_a_target_acc": 1.0,
+      "probe_a_mem_acc": 1.0,
+      "acc_left": 0.8869565217391304,
+      "acc_right": 0.8439716312056738,
+      "hit12_left": 0.6,
+      "hit12_right": 0.5886524822695035,
+      "mean_gaze_x": -0.10212322324514389
+    }
+  },
+  "exp1c_lesions": {
+    "lesions": [
+      {
+        "n_objects": 4,
+        "acc_T": 0.830078125,
+        "hit12": 0.59375,
+        "step1": 3.564453125,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.810126582278481,
+        "acc_right": 0.8472727272727273,
+        "hit12_left": 0.5485232067510548,
+        "hit12_right": 0.6327272727272727,
+        "mean_gaze_x": 0.08049862831830978,
+        "lesion": "Intact"
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.49609375,
+        "hit12": 0.609375,
+        "step1": 3.50390625,
+        "probe_a_target_acc": 0.4921875,
+        "probe_a_mem_acc": 0.4921875,
+        "acc_left": 0.4978902953586498,
+        "acc_right": 0.49454545454545457,
+        "hit12_left": 0.5611814345991561,
+        "hit12_right": 0.6509090909090909,
+        "mean_gaze_x": 0.07263348251581192,
+        "lesion": "Ventral_rTCI"
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.724609375,
+        "hit12": 0.396484375,
+        "step1": 4.36328125,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.7805907172995781,
+        "acc_right": 0.6763636363636364,
+        "hit12_left": 0.45569620253164556,
+        "hit12_right": 0.34545454545454546,
+        "mean_gaze_x": -0.17666727304458618,
+        "lesion": "Dorsal_rPCIP_rPCS"
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.5078125,
+        "hit12": 0.0,
+        "step1": 6.0,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.4767932489451477,
+        "acc_right": 0.5345454545454545,
+        "hit12_left": 0.0,
+        "hit12_right": 0.0,
+        "mean_gaze_x": -0.010442934930324554,
+        "lesion": "Oculomotor_rFEF"
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.603515625,
+        "hit12": 0.326171875,
+        "step1": 4.873046875,
+        "probe_a_target_acc": 0.578125,
+        "probe_a_mem_acc": 0.6484375,
+        "acc_left": 0.620253164556962,
+        "acc_right": 0.5890909090909091,
+        "hit12_left": 0.39662447257383965,
+        "hit12_right": 0.26545454545454544,
+        "mean_gaze_x": -0.03945015370845795,
+        "lesion": "Executive_rPFCDL"
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.49609375,
+        "hit12": 0.125,
+        "step1": 5.529296875,
+        "probe_a_target_acc": 0.515625,
+        "probe_a_mem_acc": 0.484375,
+        "acc_left": 0.4978902953586498,
+        "acc_right": 0.49454545454545457,
+        "hit12_left": 0.05485232067510549,
+        "hit12_right": 0.18545454545454546,
+        "mean_gaze_x": 0.14781726896762848,
+        "lesion": "PrimaryVisual_rV1"
+      }
+    ],
+    "recovery": {
+      "pre_lesion_cut": {
+        "n_objects": 4,
+        "acc_T": 0.7265625,
+        "hit12": 0.375,
+        "step1": 4.44140625,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.7652173913043478,
+        "acc_right": 0.6950354609929078,
+        "hit12_left": 0.4,
+        "hit12_right": 0.3546099290780142,
+        "mean_gaze_x": -0.09985464811325073
+      },
+      "fixed_conn_recovery": {
+        "n_objects": 4,
+        "acc_T": 0.8125,
+        "hit12": 0.5234375,
+        "step1": 3.9140625,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.7652173913043478,
+        "acc_right": 0.851063829787234,
+        "hit12_left": 0.3826086956521739,
+        "hit12_right": 0.6382978723404256,
+        "mean_gaze_x": 0.20810647308826447
+      },
+      "plastic_var_conn_recovery": {
+        "n_objects": 4,
+        "acc_T": 0.80078125,
+        "hit12": 0.57421875,
+        "step1": 3.73828125,
+        "probe_a_target_acc": 1.0,
+        "probe_a_mem_acc": 1.0,
+        "acc_left": 0.7478260869565218,
+        "acc_right": 0.8439716312056738,
+        "hit12_left": 0.45217391304347826,
+        "hit12_right": 0.6737588652482269,
+        "mean_gaze_x": 0.2955610454082489
+      }
+    }
+  },
+  "exp1d_bilateral_neglect": {
+    "bilateral_conditions": [
+      {
+        "n_objects": 4,
+        "acc_T": 0.564453125,
+        "hit12": 0.15625,
+        "step1": 5.416015625,
+        "probe_a_target_acc": 0.8125,
+        "probe_a_mem_acc": 0.84375,
+        "acc_left": 0.5950413223140496,
+        "acc_right": 0.5370370370370371,
+        "hit12_left": 0.2892561983471074,
+        "hit12_right": 0.037037037037037035,
+        "mean_gaze_x": -0.5555022358894348,
+        "condition": "Intact_Bilateral"
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.55078125,
+        "hit12": 0.060546875,
+        "step1": 5.849609375,
+        "probe_a_target_acc": 0.9140625,
+        "probe_a_mem_acc": 0.8984375,
+        "acc_left": 0.5495867768595041,
+        "acc_right": 0.5518518518518518,
+        "hit12_left": 0.06611570247933884,
+        "hit12_right": 0.05555555555555555,
+        "mean_gaze_x": 0.004643451422452927,
+        "condition": "Right_Dorsal_Lesion_Left_Neglect"
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.57421875,
+        "hit12": 0.1640625,
+        "step1": 5.310546875,
+        "probe_a_target_acc": 0.84375,
+        "probe_a_mem_acc": 0.84375,
+        "acc_left": 0.6157024793388429,
+        "acc_right": 0.5370370370370371,
+        "hit12_left": 0.34710743801652894,
+        "hit12_right": 0.0,
+        "mean_gaze_x": -0.6170788407325745,
+        "condition": "Left_Dorsal_Lesion_Right_Neglect"
+      },
+      {
+        "n_objects": 4,
+        "acc_T": 0.572265625,
+        "hit12": 0.1484375,
+        "step1": 5.361328125,
+        "probe_a_target_acc": 0.8125,
+        "probe_a_mem_acc": 0.8359375,
+        "acc_left": 0.5991735537190083,
+        "acc_right": 0.5481481481481482,
+        "hit12_left": 0.2975206611570248,
+        "hit12_right": 0.014814814814814815,
+        "mean_gaze_x": -0.5990927219390869,
+        "condition": "Callosotomy"
+      }
+    ],
+    "eeg_lateralization": {
+      "Intact_Bilateral": {
+        "contra_minus_ipsi_left_target": 0.03282170370221138,
+        "contra_minus_ipsi_right_target": 0.036794885993003845
+      },
+      "Right_Dorsal_Lesion": {
+        "contra_minus_ipsi_left_target": 0.003470060182735324,
+        "contra_minus_ipsi_right_target": 0.060540735721588135
+      }
+    }
+  }
+}

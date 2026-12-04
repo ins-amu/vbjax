@@ -1,0 +1,168 @@
+{
+  "ceilings": {
+    "fc_pearson_r": 0.959484829294288,
+    "task_all_quasiraw_r": 0.9607523508572109,
+    "task_all_preproc_r": 0.8673801585445637,
+    "tgt_minus_dist_quasiraw_all_r": 0.9478259922489236,
+    "tgt_minus_dist_quasiraw_nonvis_r": 0.9492563907224004,
+    "tgt_minus_dist_preproc_all_r": 0.9168219443300936,
+    "tgt_minus_dist_preproc_nonvis_r": 0.913247123155561,
+    "lure_minus_dist_quasiraw_all_r": 0.9395709770423833,
+    "lure_minus_dist_quasiraw_nonvis_r": 0.9430975556426953,
+    "lure_minus_dist_preproc_all_r": 0.9208574172807181,
+    "lure_minus_dist_preproc_nonvis_r": 0.925617853481864,
+    "lure_minus_tgt_quasiraw_exec_r": 0.8521526867902353
+  },
+  "empirical_test_behavior": {
+    "target_hit": 0.7585185185185184,
+    "lure_fa": 0.10123647899705691,
+    "distractor_fa": 0.01247301675390913,
+    "d_prime_tgt_dist": 3.084910212825276,
+    "d_prime_tgt_lure": 2.2774337361193027
+  },
+  "arms": {
+    "arm3_0_reset_m0": {
+      "behavior": {
+        "target_hit": 0.0,
+        "lure_fa": 0.0,
+        "distractor_fa": 0.0,
+        "d_prime_tgt_dist": 0.0,
+        "d_prime_tgt_lure": 0.0,
+        "dacc_effort": 0.26961982250213623,
+        "mean_abs_y": 0.03784051910042763,
+        "efficiency_ratio": 0.0,
+        "surp_tgt": 16.01582908630371,
+        "surp_lure": 16.01630210876465,
+        "surp_dist": 16.02218246459961
+      },
+      "fmri": {
+        "test_fc_r": 0.15574754717602884,
+        "r1_frac": 0.4276941604912281,
+        "eff_rank": 14.846494436264038,
+        "tgt_minus_dist_quasiraw": {
+          "r_all_100": -0.11964336964762007,
+          "r_nonvis_87": -0.05507919239606019,
+          "r_vis_13": -0.10061033332393346,
+          "r_exec": -0.0005107969996113897
+        },
+        "lure_minus_dist_quasiraw": {
+          "r_all_100": -0.10367051562406068,
+          "r_nonvis_87": 0.02016654877648338,
+          "r_vis_13": -0.05683603717572392,
+          "r_exec": 0.06401350767917459
+        },
+        "tgt_minus_dist_preproc": {
+          "r_all_100": -0.1599229292695252,
+          "r_nonvis_87": -0.06724269074137836,
+          "r_vis_13": -0.21390340617086506,
+          "r_exec": 0.027505765299473753
+        },
+        "lure_minus_dist_preproc": {
+          "r_all_100": -0.21680622050425502,
+          "r_nonvis_87": -0.10218063215257453,
+          "r_vis_13": -0.021918266083364484,
+          "r_exec": -0.014915152125054397
+        },
+        "dacc_lure_amp_sim": 0.016832202672958374,
+        "dacc_lure_amp_emp": 0.18936826288700104
+      }
+    },
+    "arm3_1_flat_stream": {
+      "behavior": {
+        "target_hit": 0.08080808080808081,
+        "lure_fa": 0.5079365079365079,
+        "distractor_fa": 0.0,
+        "d_prime_tgt_dist": 0.9266912259910216,
+        "d_prime_tgt_lure": -1.4195518356478987,
+        "dacc_effort": 0.41154181957244873,
+        "mean_abs_y": 0.06695932894945145,
+        "efficiency_ratio": -3.4493417650262232,
+        "surp_tgt": 8.88753604888916,
+        "surp_lure": 8.697100639343262,
+        "surp_dist": 9.990400314331055
+      },
+      "fmri": {
+        "test_fc_r": 0.26349489826587247,
+        "r1_frac": 0.2657701913267374,
+        "eff_rank": 24.16988253593445,
+        "tgt_minus_dist_quasiraw": {
+          "r_all_100": 0.19739221905258397,
+          "r_nonvis_87": 0.5197750183285165,
+          "r_vis_13": -0.23844100722909836,
+          "r_exec": 0.503404029280493
+        },
+        "lure_minus_dist_quasiraw": {
+          "r_all_100": 0.20204329814636487,
+          "r_nonvis_87": 0.19930522326884742,
+          "r_vis_13": -0.059850362239630146,
+          "r_exec": 0.3815537628647246
+        },
+        "tgt_minus_dist_preproc": {
+          "r_all_100": 0.18165691063600894,
+          "r_nonvis_87": 0.6242266348367626,
+          "r_vis_13": -0.06468585910852082,
+          "r_exec": 0.6041825434165804
+        },
+        "lure_minus_dist_preproc": {
+          "r_all_100": 0.19708694415664268,
+          "r_nonvis_87": 0.19960188277026888,
+          "r_vis_13": 0.02178206105164506,
+          "r_exec": 0.3562031119856264
+        },
+        "dacc_lure_amp_sim": -0.5267702341079712,
+        "dacc_lure_amp_emp": 0.18936826288700104
+      }
+    },
+    "arm3_2_slot_wm": {
+      "behavior": {
+        "target_hit": 1.0,
+        "lure_fa": 0.0,
+        "distractor_fa": 0.0,
+        "d_prime_tgt_dist": 4.6526957480816815,
+        "d_prime_tgt_lure": 4.6526957480816815,
+        "dacc_effort": 0.8339306116104126,
+        "mean_abs_y": 0.10753532499074936,
+        "efficiency_ratio": 5.579229379609222,
+        "surp_tgt": 16.110654830932617,
+        "surp_lure": 18.670597076416016,
+        "surp_dist": 18.27061653137207
+      },
+      "fmri": {
+        "test_fc_r": 0.16943960639274472,
+        "r1_frac": 0.5747790336608887,
+        "eff_rank": 8.786396145820618,
+        "tgt_minus_dist_quasiraw": {
+          "r_all_100": 0.3664205659540749,
+          "r_nonvis_87": 0.6341311449931225,
+          "r_vis_13": -0.16165443836138618,
+          "r_exec": 0.5904841739354136
+        },
+        "lure_minus_dist_quasiraw": {
+          "r_all_100": 0.4152236827776567,
+          "r_nonvis_87": 0.7237820959676166,
+          "r_vis_13": 0.0018430378768234772,
+          "r_exec": 0.7636496622247255
+        },
+        "tgt_minus_dist_preproc": {
+          "r_all_100": 0.29446048155930193,
+          "r_nonvis_87": 0.6101899797640452,
+          "r_vis_13": -0.15698042578867288,
+          "r_exec": 0.6305291564550668
+        },
+        "lure_minus_dist_preproc": {
+          "r_all_100": 0.36955967636001574,
+          "r_nonvis_87": 0.715970133615907,
+          "r_vis_13": 0.02473191756657387,
+          "r_exec": 0.7289867984703692
+        },
+        "dacc_lure_amp_sim": 0.001766979694366455,
+        "dacc_lure_amp_emp": 0.18936826288700104
+      }
+    }
+  },
+  "checkpoints": {
+    "arm3_0_reset_m0": "runs/oddball_nback/ckpt_arm3_0_reset_m0.pkl",
+    "arm3_1_flat_stream": "runs/oddball_nback/ckpt_arm3_1_flat_stream.pkl",
+    "arm3_2_slot_wm": "runs/oddball_nback/ckpt_arm3_2_slot_wm.pkl"
+  }
+}

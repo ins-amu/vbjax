@@ -1,0 +1,268 @@
+{
+  "empirical_individual_diffs": {
+    "n_valid_subs": 49,
+    "rpm_vs_dprime": 0.024815843447124272,
+    "rpm_vs_lure_fa": -0.22985063758994223,
+    "rpm_vs_exec_bold": 0.08805013453342109,
+    "ctrl_vs_lure_fa": -0.026355136906408512,
+    "lure_fa_vs_dacc_lure_bold": -0.09700454629777318,
+    "cohorts_high_vs_low_rpm": {
+      "high_rpm": {
+        "d_prime_tgt_dist": {
+          "mean": 3.2693716970998974,
+          "sem": 0.07463327239241398,
+          "n": 81
+        },
+        "d_prime_tgt_lure": {
+          "mean": 2.738442146036007,
+          "sem": 0.11349833484224724,
+          "n": 81
+        },
+        "distractor_fa": {
+          "mean": 0.012839926184868736,
+          "sem": 0.0007508090130694694,
+          "n": 81
+        },
+        "lure_fa": {
+          "mean": 0.0694598924690084,
+          "sem": 0.010034318453624985,
+          "n": 81
+        },
+        "target_hit": {
+          "mean": 0.8082304526748971,
+          "sem": 0.016435483086978904,
+          "n": 81
+        }
+      },
+      "low_rpm": {
+        "d_prime_tgt_dist": {
+          "mean": 3.2226240319124013,
+          "sem": 0.10246521927590073,
+          "n": 66
+        },
+        "d_prime_tgt_lure": {
+          "mean": 2.49200434459574,
+          "sem": 0.13276445251075739,
+          "n": 66
+        },
+        "distractor_fa": {
+          "mean": 0.014532982753096649,
+          "sem": 0.0015041366877781683,
+          "n": 66
+        },
+        "lure_fa": {
+          "mean": 0.10118796322356693,
+          "sem": 0.012783237683548287,
+          "n": 66
+        },
+        "target_hit": {
+          "mean": 0.7878787878787878,
+          "sem": 0.021375469698806368,
+          "n": 66
+        }
+      }
+    },
+    "cohorts_high_vs_low_ctrl": {
+      "high_inh": {
+        "d_prime_tgt_dist": {
+          "mean": 3.3268137742038166,
+          "sem": 0.08394169196400039,
+          "n": 78
+        },
+        "d_prime_tgt_lure": {
+          "mean": 2.7042611310531006,
+          "sem": 0.11784885125331773,
+          "n": 78
+        },
+        "distractor_fa": {
+          "mean": 0.01202409021814219,
+          "sem": 0.000861651775405817,
+          "n": 78
+        },
+        "lure_fa": {
+          "mean": 0.0788223937798241,
+          "sem": 0.010992679717053637,
+          "n": 78
+        },
+        "target_hit": {
+          "mean": 0.8085470085470085,
+          "sem": 0.018817359803228705,
+          "n": 78
+        }
+      },
+      "low_inh": {
+        "d_prime_tgt_dist": {
+          "mean": 3.1597220171509055,
+          "sem": 0.08988768781576881,
+          "n": 69
+        },
+        "d_prime_tgt_lure": {
+          "mean": 2.541358439856428,
+          "sem": 0.12802843524587207,
+          "n": 69
+        },
+        "distractor_fa": {
+          "mean": 0.015381620951647182,
+          "sem": 0.00135397910176168,
+          "n": 69
+        },
+        "lure_fa": {
+          "mean": 0.0892247847524466,
+          "sem": 0.011861888517324289,
+          "n": 69
+        },
+        "target_hit": {
+          "mean": 0.7884057971014492,
+          "sem": 0.018380688199551392,
+          "n": 69
+        }
+      }
+    }
+  },
+  "model_2d_efficiency_grid": [
+    {
+      "slot_gain": 1.0,
+      "cortical_noise_std": 0.02,
+      "target_hit": 1.0,
+      "lure_fa": 0.0,
+      "distractor_fa": 0.0,
+      "d_prime_tgt_dist": 4.6526957480816815,
+      "d_prime_tgt_lure": 4.6526957480816815,
+      "dacc_effort": 0.7851516008377075,
+      "mean_abs_y": 0.10148312151432037,
+      "efficiency_ratio": 5.9258489917979675,
+      "surp_tgt": 12.344751358032227,
+      "surp_lure": 14.95676040649414,
+      "surp_dist": 14.558306694030762,
+      "dacc_lure_amp_sim": 0.0018559396266937256
+    },
+    {
+      "slot_gain": 1.0,
+      "cortical_noise_std": 0.12,
+      "target_hit": 1.0,
+      "lure_fa": 0.010416666666666666,
+      "distractor_fa": 0.13261648745519714,
+      "d_prime_tgt_dist": 3.440455599212779,
+      "d_prime_tgt_lure": 4.63733921229826,
+      "dacc_effort": 1.5870022773742676,
+      "mean_abs_y": 0.17921549081802368,
+      "efficiency_ratio": 2.9220728642544715,
+      "surp_tgt": 51.045780181884766,
+      "surp_lure": 53.37434768676758,
+      "surp_dist": 52.887901306152344,
+      "dacc_lure_amp_sim": 0.0018559396266937256
+    },
+    {
+      "slot_gain": 1.0,
+      "cortical_noise_std": 0.24,
+      "target_hit": 1.0,
+      "lure_fa": 0.6867469879518072,
+      "distractor_fa": 0.9688644688644689,
+      "d_prime_tgt_dist": 0.46198713379925715,
+      "d_prime_tgt_lure": 1.839697366312296,
+      "dacc_effort": 2.6405558586120605,
+      "mean_abs_y": 0.27839747071266174,
+      "efficiency_ratio": 0.6967081054559395,
+      "surp_tgt": 97.17241668701172,
+      "surp_lure": 98.94660186767578,
+      "surp_dist": 98.49969482421875,
+      "dacc_lure_amp_sim": 0.0018559396266937256
+    },
+    {
+      "slot_gain": 0.65,
+      "cortical_noise_std": 0.02,
+      "target_hit": 0.971830985915493,
+      "lure_fa": 0.025,
+      "distractor_fa": 0.03866432337434095,
+      "d_prime_tgt_dist": 3.674812387876249,
+      "d_prime_tgt_lure": 3.8683756664285256,
+      "dacc_effort": 0.6841186285018921,
+      "mean_abs_y": 0.09438120573759079,
+      "efficiency_ratio": 5.654531028293433,
+      "surp_tgt": 12.086629867553711,
+      "surp_lure": 13.79297924041748,
+      "surp_dist": 14.001564979553223,
+      "dacc_lure_amp_sim": -0.035103172063827515
+    },
+    {
+      "slot_gain": 0.65,
+      "cortical_noise_std": 0.12,
+      "target_hit": 0.9866666666666667,
+      "lure_fa": 0.10344827586206896,
+      "distractor_fa": 0.3602150537634409,
+      "d_prime_tgt_dist": 2.5742468024625724,
+      "d_prime_tgt_lure": 3.4785079558472067,
+      "dacc_effort": 1.5323458909988403,
+      "mean_abs_y": 0.1736738532781601,
+      "efficiency_ratio": 2.2700525424630102,
+      "surp_tgt": 50.73099136352539,
+      "surp_lure": 52.293418884277344,
+      "surp_dist": 52.3621940612793,
+      "dacc_lure_amp_sim": -0.035103172063827515
+    },
+    {
+      "slot_gain": 0.65,
+      "cortical_noise_std": 0.24,
+      "target_hit": 1.0,
+      "lure_fa": 0.989010989010989,
+      "distractor_fa": 0.993006993006993,
+      "d_prime_tgt_dist": 0.0,
+      "d_prime_tgt_lure": 0.03560037968395413,
+      "dacc_effort": 2.5818607807159424,
+      "mean_abs_y": 0.2738126814365387,
+      "efficiency_ratio": 0.013788646607597349,
+      "surp_tgt": 96.52233123779297,
+      "surp_lure": 97.72178649902344,
+      "surp_dist": 97.61274719238281,
+      "dacc_lure_amp_sim": -0.035103172063827515
+    },
+    {
+      "slot_gain": 0.3,
+      "cortical_noise_std": 0.02,
+      "target_hit": 1.0,
+      "lure_fa": 0.7590361445783133,
+      "distractor_fa": 0.1368421052631579,
+      "d_prime_tgt_dist": 3.420965453916909,
+      "d_prime_tgt_lure": 1.6231424040256974,
+      "dacc_effort": 0.5711362361907959,
+      "mean_abs_y": 0.08470240980386734,
+      "efficiency_ratio": 2.841948136408086,
+      "surp_tgt": 11.422784805297852,
+      "surp_lure": 11.593892097473145,
+      "surp_dist": 12.930232048034668,
+      "dacc_lure_amp_sim": -0.09442517161369324
+    },
+    {
+      "slot_gain": 0.3,
+      "cortical_noise_std": 0.12,
+      "target_hit": 1.0,
+      "lure_fa": 1.0,
+      "distractor_fa": 0.7359154929577465,
+      "d_prime_tgt_dist": 1.6955443732096485,
+      "d_prime_tgt_lure": 0.0,
+      "dacc_effort": 1.47870671749115,
+      "mean_abs_y": 0.16851913928985596,
+      "efficiency_ratio": 0.0,
+      "surp_tgt": 50.10704040527344,
+      "surp_lure": 49.87880325317383,
+      "surp_dist": 51.32065200805664,
+      "dacc_lure_amp_sim": -0.09442517161369324
+    },
+    {
+      "slot_gain": 0.3,
+      "cortical_noise_std": 0.24,
+      "target_hit": 1.0,
+      "lure_fa": 1.0,
+      "distractor_fa": 1.0,
+      "d_prime_tgt_dist": 0.0,
+      "d_prime_tgt_lure": 0.0,
+      "dacc_effort": 2.555542469024658,
+      "mean_abs_y": 0.27052509784698486,
+      "efficiency_ratio": 0.0,
+      "surp_tgt": 95.49967956542969,
+      "surp_lure": 95.75694274902344,
+      "surp_dist": 96.38680267333984,
+      "dacc_lure_amp_sim": -0.09442517161369324
+    }
+  ]
+}
