@@ -54,6 +54,20 @@ IDX_L_TCI = 69    # lTCI
 IDX_L_V1 = 73     # lV1
 IDX_L_V2 = 74     # lV2
 
+# Human Schaefer-100 (17-Network) Bilateral Anchors (LH 0..49, RH 50..99)
+S100_L_V1 = 2     # 17Networks_LH_VisCent_Striate_1
+S100_R_V1 = 53    # 17Networks_RH_VisPeri_StriCal_1
+S100_L_TCI = 13   # 17Networks_LH_DorsAttnA_TempOcc_1
+S100_R_TCI = 64   # 17Networks_RH_DorsAttnA_TempOcc_1
+S100_L_PCIP = 15  # 17Networks_LH_DorsAttnA_SPL_1
+S100_R_PCIP = 66  # 17Networks_RH_DorsAttnA_SPL_1
+S100_L_FEF = 19   # 17Networks_LH_DorsAttnB_FEF_1
+S100_R_FEF = 69   # 17Networks_RH_DorsAttnB_FEF_1
+S100_L_CCA = 26   # 17Networks_LH_SalVentAttnB_PFCmp_1
+S100_R_CCA = 76   # 17Networks_RH_SalVentAttnB_PFCmp_1
+S100_L_PFC = 31   # 17Networks_LH_ContA_PFCl_1
+S100_R_PFC = 80   # 17Networks_RH_ContA_PFCl_1
+
 
 def _load_centres_table() -> Tuple[List[str], onp.ndarray]:
     base_dir = os.path.dirname(__file__)
@@ -93,6 +107,31 @@ class VisualSearchHyperparameters(NamedTuple):
     timescale_mode: str = "uniform"
     cue_mode: str = "persistent"
     bilateral_mode: bool = False
+    symmetric_motor: bool = False
+    atlas_mode: str = "cocomac76"
+    ior_suppression: float = 0.0
+    cortical_noise_std: float = 0.0
+
+
+def _get_bilateral_anchors(hp: VisualSearchHyperparameters) -> Dict[str, int]:
+    """Return R/L functional region indices for CoCoMac-76 or Schaefer-100."""
+    if getattr(hp, "atlas_mode", "cocomac76") == "schaefer100":
+        return {
+            "r_v1": S100_R_V1, "l_v1": S100_L_V1,
+            "r_pcip": S100_R_PCIP, "l_pcip": S100_L_PCIP,
+            "r_pfc": S100_R_PFC, "l_pfc": S100_L_PFC,
+            "r_fef": S100_R_FEF, "l_fef": S100_L_FEF,
+            "r_tci": S100_R_TCI, "l_tci": S100_L_TCI,
+            "r_cca": S100_R_CCA, "l_cca": S100_L_CCA,
+        }
+    return {
+        "r_v1": IDX_R_V1, "l_v1": IDX_L_V1,
+        "r_pcip": IDX_R_PCIP, "l_pcip": IDX_L_PCIP,
+        "r_pfc": IDX_R_PFC, "l_pfc": IDX_L_PFC,
+        "r_fef": IDX_R_FEF, "l_fef": IDX_L_FEF,
+        "r_tci": IDX_R_TCI, "l_tci": IDX_L_TCI,
+        "r_cca": IDX_R_CCA, "l_cca": IDX_L_CCA,
+    }
 
 
 def default_visual_search_hp(**overrides) -> VisualSearchHyperparameters:
@@ -225,6 +264,27 @@ def make_cortical_timescale_vectors(
         raise ValueError(f"Unknown timescale_mode: {mode!r}")
 
     N = hp.mhsa.n_regions
+    if getattr(hp, "atlas_mode", "cocomac76") == "schaefer100":
+        from vbjax.app.visual_search.schaefer100_connectome import DEFAULT_NPZ_PATH
+        labels = [str(x) for x in onp.load(DEFAULT_NPZ_PATH, allow_pickle=False)["labels_17"][:N]]
+        h = onp.full((len(labels),), 0.72, dtype=onp.float32)
+        for idx, lbl in enumerate(labels):
+            if ("VisCent" in lbl) or ("VisPeri" in lbl) or ("SomMot" in lbl):
+                h[idx] = 0.08
+            elif ("DorsAttnA" in lbl) or ("SalVentAttnA" in lbl) or ("TempPar" in lbl):
+                h[idx] = 0.68
+            elif (
+                ("DorsAttnB_FEF" in lbl)
+                or ("Cont" in lbl)
+                or ("Default" in lbl)
+                or ("SalVentAttnB" in lbl)
+                or ("Limbic" in lbl)
+            ):
+                h[idx] = 0.92
+        u_vec = (0.50 - 0.18 * h).astype(onp.float32)
+        leak_vec = onp.exp(onp.log(0.22) * (1.0 - h) + onp.log(0.012) * h).astype(onp.float32)
+        return np.array(u_vec, dtype=np.float32), np.array(leak_vec, dtype=np.float32)
+
     xs = _CENTRES_76_NP[:N, 0]
     h = onp.clip((xs - xs.min()) / (xs.max() - xs.min() + 1e-8), 0.0, 1.0)
 
@@ -257,10 +317,18 @@ def init_visual_search(
     connectome_lengths: Optional[jax.Array] = None,
 ) -> Tuple[VisualSearchParams, NetworkState, Optional[jax.Array]]:
     """Initialize parameters, state prototype, and causal tract lags."""
-    if getattr(hp, "bilateral_mode", False) and hp.mhsa.n_regions < 76:
-        raise ValueError(f"bilateral_mode requires n_regions >= 76, got {hp.mhsa.n_regions}")
+    atlas_mode = getattr(hp, "atlas_mode", "cocomac76")
+    if getattr(hp, "bilateral_mode", False):
+        if atlas_mode == "schaefer100" and hp.mhsa.n_regions < 100:
+            raise ValueError(f"bilateral schaefer100 requires n_regions >= 100, got {hp.mhsa.n_regions}")
+        if atlas_mode != "schaefer100" and hp.mhsa.n_regions < 76:
+            raise ValueError(f"bilateral_mode requires n_regions >= 76, got {hp.mhsa.n_regions}")
     if connectome_weights is None or connectome_lengths is None:
-        c_anat, lengths, _ = load_right_connectome(hp.mhsa.n_regions)
+        if atlas_mode == "schaefer100":
+            from vbjax.app.visual_search.schaefer100_connectome import load_schaefer100_connectome
+            c_anat, lengths, _, _ = load_schaefer100_connectome()
+        else:
+            c_anat, lengths, _ = load_right_connectome(hp.mhsa.n_regions)
     else:
         c_anat = connectome_weights
         lengths = connectome_lengths
@@ -275,6 +343,24 @@ def init_visual_search(
         initial_c=c_anat,
         lengths=None,
     )
+    if getattr(hp, "bilateral_mode", False) and getattr(hp, "symmetric_motor", False):
+        if atlas_mode == "schaefer100":
+            from vbjax.app.visual_search.schaefer100_connectome import load_schaefer100_mirror_np
+            mir_rh = np.asarray(load_schaefer100_mirror_np()[50:], dtype=np.int32)
+            core_params = core_params._replace(
+                W_Q=core_params.W_Q.at[50:].set(core_params.W_Q[mir_rh]),
+                W_K=core_params.W_K.at[50:].set(core_params.W_K[mir_rh]),
+                W_V=core_params.W_V.at[50:].set(core_params.W_V[mir_rh]),
+                W_Y=core_params.W_Y.at[50:].set(core_params.W_Y[mir_rh]),
+            )
+        else:
+            # Mirror-initialize L (38..75) from R (0..37) microcircuits for symmetric motor competition
+            core_params = core_params._replace(
+                W_Q=core_params.W_Q.at[38:].set(core_params.W_Q[:38]),
+                W_K=core_params.W_K.at[38:].set(core_params.W_K[:38]),
+                W_V=core_params.W_V.at[38:].set(core_params.W_V[:38]),
+                W_Y=core_params.W_Y.at[38:].set(core_params.W_Y[:38]),
+            )
 
     lags, max_lag = make_causal_lags(lengths, hp.mhsa)
     history = np.zeros((max_lag, 1, hp.mhsa.n_regions, hp.mhsa.d_model), dtype=np.float32)
@@ -314,6 +400,10 @@ def init_visual_search(
     hemi_mult = 2 if getattr(hp, "bilateral_mode", False) else 1
     ha_w, ha_b = init_dense(keys[8], 2 * hemi_mult * hp.mhsa.d_model, hp.n_classes, scale=0.1)
     hs_w, hs_b = init_dense(keys[9], hemi_mult * hp.mhsa.d_model, 2, scale=0.05)
+    if getattr(hp, "bilateral_mode", False) and getattr(hp, "symmetric_motor", False):
+        d_m = hp.mhsa.d_model
+        w_l_mir = np.stack([-hs_w[:d_m, 0], hs_w[:d_m, 1]], axis=-1)
+        hs_w = hs_w.at[d_m:].set(w_l_mir)
     saccade_log_std = np.full((2,), np.log(0.40), dtype=np.float32)
     hv_w, hv_b = init_dense(keys[10], hemi_mult * hp.mhsa.d_model, 1, scale=0.1)
     cf_w, cf_b = init_dense(keys[11], hp.mhsa.d_model, c2, scale=0.2)
@@ -632,6 +722,8 @@ def periph_forward(
     use_topdown_gain: bool = False,
     use_periph_radial: bool = False,
     hemifield_filter: Optional[str] = None,
+    mirror_x: bool = False,
+    ior_suppression: float = 0.0,
 ) -> jax.Array:
     """Translation-shared retinotopic PointNet over occupied 8x8 peripheral cells."""
     B, H, W, C = images.shape
@@ -658,18 +750,20 @@ def periph_forward(
     gy_b = np.broadcast_to(gy[None, :, :, None], (B, periph_grid, periph_grid, 1))
     rel_x = (gx[None, :, :] - pos[:, 0, None, None])[..., None]
     rel_y = (gy[None, :, :] - pos[:, 1, None, None])[..., None]
+    gx_feat = -gx_b if mirror_x else gx_b
+    rel_x_feat = -rel_x if mirror_x else rel_x
     near_fovea = np.exp(-12.0 * (rel_x ** 2 + rel_y ** 2))
     ior_map = near_fovea if visited_mask is None else np.maximum(near_fovea, visited_mask)
 
     feats_list = [
         rgb_unit,
         energy,
-        rel_x,
+        rel_x_feat,
         rel_y,
         ior_map,
-        rgb_unit * rel_x,
+        rgb_unit * rel_x_feat,
         rgb_unit * rel_y,
-        gx_b,
+        gx_feat,
         gy_b,
     ]
     if use_periph_radial:
@@ -707,6 +801,9 @@ def periph_forward(
         gain = 1.0 + np.tanh(task_feat @ params.cue_periph_w + params.cue_periph_b)
         x = x * gain[:, None, None, :]
     x = x * mask
+    if ior_suppression > 0.0 and visited_mask is not None:
+        ior_att = np.maximum(1.0 - float(ior_suppression) * np.clip(visited_mask, 0.0, 1.0), 0.0)
+        x = x * ior_att
 
     mean_occ = np.sum(x, axis=(1, 2)) / (np.sum(mask, axis=(1, 2)) + 1e-5)
     max_occ = np.max(x, axis=(1, 2))
@@ -729,6 +826,7 @@ def retina_forward(
     use_topdown_gain: bool = False,
     use_periph_radial: bool = False,
     hemifield_filter: Optional[str] = None,
+    ior_suppression: float = 0.0,
 ) -> Tuple[jax.Array, jax.Array]:
     """Two-stream retina returning (vis_fovea, vis_periph), each (B, d_model)."""
     return (
@@ -745,6 +843,7 @@ def retina_forward(
             use_topdown_gain=use_topdown_gain,
             use_periph_radial=use_periph_radial,
             hemifield_filter=hemifield_filter,
+            ior_suppression=ior_suppression,
         ),
     )
 
@@ -763,12 +862,15 @@ def agent_step(
     cue_scale: Any = 1.0,
     lesion_mask: Optional[jax.Array] = None,
     return_traces: bool = False,
+    noise_key: Optional[jax.Array] = None,
 ):
     """Run one fixation (steps_per_token CT-MHSA settling steps) and return readouts."""
     cue_s = np.asarray(cue_scale, dtype=np.float32)
     task_feat = params.task_embed[task_idx] * cue_s
     use_radial = bool(getattr(hp, "use_periph_radial", False))
     bilateral = bool(getattr(hp, "bilateral_mode", False))
+    ior_supp = float(getattr(hp, "ior_suppression", 0.0))
+    anc = _get_bilateral_anchors(hp)
 
     pos_feat = 0.35 * np.tanh(pos @ params.pos_embed_w + params.pos_embed_b)
 
@@ -777,8 +879,19 @@ def agent_step(
     core_input = np.zeros((B, N, hp.mhsa.d_model), dtype=np.float32)
 
     if bilateral:
-        vis_fovea = fovea_forward(
+        sym_motor = bool(getattr(hp, "symmetric_motor", False))
+        vis_fovea_r = fovea_forward(
             params, patches, task_feat=task_feat, use_topdown_gain=hp.use_topdown_gain
+        )
+        vis_fovea_l = (
+            fovea_forward(
+                params,
+                patches[:, :, ::-1, :],
+                task_feat=task_feat,
+                use_topdown_gain=hp.use_topdown_gain,
+            )
+            if sym_motor
+            else vis_fovea_r
         )
         # Contralateral peripheral + macular-split foveal visual projection
         vis_periph_r = periph_forward(
@@ -791,6 +904,8 @@ def agent_step(
             use_topdown_gain=hp.use_topdown_gain,
             use_periph_radial=use_radial,
             hemifield_filter="left",
+            mirror_x=False,
+            ior_suppression=ior_supp,
         )
         vis_periph_l = periph_forward(
             params,
@@ -802,15 +917,22 @@ def agent_step(
             use_topdown_gain=hp.use_topdown_gain,
             use_periph_radial=use_radial,
             hemifield_filter="right",
+            mirror_x=sym_motor,
+            ior_suppression=ior_supp,
         )
         w_fov_r = jax.nn.sigmoid(-pos[:, 0] / 0.15)[:, None]
         w_fov_l = jax.nn.sigmoid(pos[:, 0] / 0.15)[:, None]
-        core_input = core_input.at[:, IDX_R_V1, :].set(w_fov_r * vis_fovea + vis_periph_r)
-        core_input = core_input.at[:, IDX_L_V1, :].set(w_fov_l * vis_fovea + vis_periph_l)
-        core_input = core_input.at[:, IDX_R_PCIP, :].set(pos_feat)
-        core_input = core_input.at[:, IDX_L_PCIP, :].set(pos_feat)
-        core_input = core_input.at[:, IDX_R_PFC, :].set(task_feat)
-        core_input = core_input.at[:, IDX_L_PFC, :].set(task_feat)
+        core_input = core_input.at[:, anc["r_v1"], :].set(w_fov_r * vis_fovea_r + vis_periph_r)
+        core_input = core_input.at[:, anc["l_v1"], :].set(w_fov_l * vis_fovea_l + vis_periph_l)
+        pos_l = (
+            0.35 * np.tanh((pos * np.array([-1.0, 1.0], dtype=np.float32)) @ params.pos_embed_w + params.pos_embed_b)
+            if sym_motor
+            else pos_feat
+        )
+        core_input = core_input.at[:, anc["r_pcip"], :].set(pos_feat)
+        core_input = core_input.at[:, anc["l_pcip"], :].set(pos_l)
+        core_input = core_input.at[:, anc["r_pfc"], :].set(task_feat)
+        core_input = core_input.at[:, anc["l_pfc"], :].set(task_feat)
     else:
         vis_fovea, vis_periph = retina_forward(
             params,
@@ -822,6 +944,7 @@ def agent_step(
             task_feat=task_feat,
             use_topdown_gain=hp.use_topdown_gain,
             use_periph_radial=use_radial,
+            ior_suppression=ior_supp,
         )
         core_input = core_input.at[:, IDX_R_V1, :].set(vis_fovea + vis_periph)
         core_input = core_input.at[:, IDX_R_PCIP, :].set(pos_feat)
@@ -833,9 +956,12 @@ def agent_step(
         core_input = core_input * lesion_3d
 
     u_vec, leak_vec = make_cortical_timescale_vectors(hp)
+    noise_std = float(getattr(hp, "cortical_noise_std", 0.0))
+    use_cort_noise = (noise_std > 0.0) and (noise_key is not None)
+    scan_xs = jax.random.split(noise_key, hp.mhsa.steps_per_token) if use_cort_noise else None
 
     @jax.checkpoint
-    def loop_body(carry, _):
+    def loop_body(carry, k_step):
         curr_state, y_prev = carry
         history = curr_state.history
         step = curr_state.step
@@ -854,6 +980,8 @@ def agent_step(
             lags=lags,
             c_override=c_batch,
         )
+        if use_cort_noise:
+            raw_x_t = raw_x_t + noise_std * jax.random.normal(k_step, raw_x_t.shape)
         x_t = 3.0 * np.tanh(raw_x_t / 3.0)
         if lesion_3d is not None:
             x_t = x_t * lesion_3d
@@ -875,7 +1003,7 @@ def agent_step(
         y_init = y_init * lesion_3d
 
     (final_state, final_y), scan_out = jax.lax.scan(
-        loop_body, (state, y_init), None, length=hp.mhsa.steps_per_token
+        loop_body, (state, y_init), scan_xs, length=hp.mhsa.steps_per_token
     )
     if return_traces:
         surprise_trace, x_trace, y_trace = scan_out
@@ -893,23 +1021,23 @@ def agent_step(
 
     if bilateral:
         fef_activity = np.concatenate(
-            [_norm_vec(final_y[:, IDX_R_FEF, :]), _norm_vec(final_y[:, IDX_L_FEF, :])],
+            [_norm_vec(final_y[:, anc["r_fef"], :]), _norm_vec(final_y[:, anc["l_fef"], :])],
             axis=-1,
         )
         pcip_activity = np.concatenate(
-            [_norm_vec(final_y[:, IDX_R_PCIP, :]), _norm_vec(final_y[:, IDX_L_PCIP, :])],
+            [_norm_vec(final_y[:, anc["r_pcip"], :]), _norm_vec(final_y[:, anc["l_pcip"], :])],
             axis=-1,
         )
         tci_activity = np.concatenate(
-            [_norm_vec(final_y[:, IDX_R_TCI, :]), _norm_vec(final_y[:, IDX_L_TCI, :])],
+            [_norm_vec(final_y[:, anc["r_tci"], :]), _norm_vec(final_y[:, anc["l_tci"], :])],
             axis=-1,
         )
         pfc_activity = np.concatenate(
-            [_norm_vec(final_y[:, IDX_R_PFC, :]), _norm_vec(final_y[:, IDX_L_PFC, :])],
+            [_norm_vec(final_y[:, anc["r_pfc"], :]), _norm_vec(final_y[:, anc["l_pfc"], :])],
             axis=-1,
         )
         cca_activity = np.concatenate(
-            [_norm_vec(final_y[:, IDX_R_CCA, :]), _norm_vec(final_y[:, IDX_L_CCA, :])],
+            [_norm_vec(final_y[:, anc["r_cca"], :]), _norm_vec(final_y[:, anc["l_cca"], :])],
             axis=-1,
         )
     else:
@@ -919,12 +1047,17 @@ def agent_step(
         pfc_activity = _norm_vec(final_y[:, IDX_R_PFC, :])
         cca_activity = _norm_vec(final_y[:, IDX_R_CCA, :])
 
+    raw_sac = fef_activity @ params.head_saccade_w + params.head_saccade_b
+    if bilateral and getattr(hp, "symmetric_motor", False) and hp.action_mode in ("delta", "tanh_abs"):
+        e_r = np.sqrt(np.mean(final_y[:, anc["r_fef"], :] ** 2, axis=-1, keepdims=True) + 1e-8)
+        e_l = np.sqrt(np.mean(final_y[:, anc["l_fef"], :] ** 2, axis=-1, keepdims=True) + 1e-8)
+        push_pull = 0.35 * (e_l - e_r)
+        raw_sac = raw_sac + np.concatenate([push_pull, np.zeros_like(push_pull)], axis=-1)
+
     if hp.action_mode == "delta":
-        saccade_out = hp.saccade_max_step * np.tanh(
-            fef_activity @ params.head_saccade_w + params.head_saccade_b
-        )
+        saccade_out = hp.saccade_max_step * np.tanh(raw_sac)
     elif hp.action_mode == "tanh_abs":
-        saccade_out = np.clip(fef_activity @ params.head_saccade_w + params.head_saccade_b, -3.0, 3.0)
+        saccade_out = np.clip(raw_sac, -3.0, 3.0)
     elif hp.action_mode == "grid64":
         pri_in = np.concatenate([fef_activity, pcip_activity], axis=-1)
         saccade_out = pri_in @ params.head_priority_w + params.head_priority_b

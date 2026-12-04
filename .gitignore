@@ -4,6 +4,7 @@ __pycache__
 .vscode
 *.ipynb
 *.npz
+!vbjax/app/visual_search/schaefer100_hcp.npz
 hall_of_fame_*
 wiki
 insference

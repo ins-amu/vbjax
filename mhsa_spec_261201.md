@@ -373,4 +373,72 @@ $$\|\tilde{z}\|_{2,\epsilon} = \sqrt{\sum z_i^2 + \epsilon}, \qquad \epsilon = 1
   - Silencing `rV2+rPCIP` (`Hit12=0.375`): `500`-step `plastic_var_conn_recovery` reaches `Hit12=0.574` vs `0.523` for fixed-connectome recovery.
 - **Exp 1D (`76`-Region Bilateral Contralateral Neglect, `512` ep)**: `Intact` exhibits left-hemifield exploration bias (`Left Hit12=0.289, Right Hit12=0.037, Mean Gaze X=-0.556`) with symmetric bilateral `PO8/PO7` contralateral N2pc (`+0.0328` left targets, `+0.0368` right targets). `Right_Dorsal_Lesion` produces contralesional left neglect (`Left Hit12: 0.289 -> 0.066`), shifts mean gaze rightward (`-0.556 -> +0.005`), and collapses left-target `PO8-PO7` lateralization (`+0.0328 -> +0.0035`) while amplifying right-target lateralization (`+0.0605`). `Left_Dorsal_Lesion` zeroes right-hemifield foveation (`0.000`) and shifts gaze further leftward (`-0.617`).
 
+---
+
+## 12. Empirical Human Task-fMRI Forward Modeling & Round-2 Extensions (`ds003500` & `ds000119`)
+
+To evaluate `CT-MHSA` directly against human OpenNeuro fMRI, RT, clinical ADHD, eye-tracking, and developmental cohorts, the empirical bridge spans [model.py](vbjax/app/visual_search/model.py), [train.py](vbjax/app/visual_search/train.py), [empirical_bridge.py](vbjax/app/visual_search/empirical_bridge.py), [schaefer100_connectome.py](vbjax/app/visual_search/schaefer100_connectome.py), [fit_ds003500.py](vbjax/app/visual_search/fit_ds003500.py), [fit_ds000119.py](vbjax/app/visual_search/fit_ds000119.py), and [run_next_experiments.py](vbjax/app/visual_search/run_next_experiments.py).
+
+### 12.1 Synaptic/Firing/Plasticity BOLD Drive (`compute_bold_drive(..., mode="metabolic")`)
+In [forward_monitors.py](vbjax/app/visual_search/forward_monitors.py), continuous Balloon-Windkessel hemodynamics are **not** driven by scalar memory surprise alone; `mode="metabolic"` combines smoothed-norm synaptic drive (`25%`), baseline-referenced recurrent firing (`50%`), and Hebbian fast-weight update norm $\Delta M$ (`25%`):
+$$d_{\text{BOLD}}(t, n) = \frac{0.25\,\|\tilde{x}_{t,n}\|_2 + 0.50\,\|\widetilde{y_{t,n} - 0.5\,\bar{y}_n}\|_2 + 0.25 \sum_{h=0}^{H-1} \|\Delta M_{t,n}^h\|_F}{\sqrt{d_{\text{model}}}}, \qquad u^{\text{BOLD}}_{t,n} = 1.2 \tanh(d_{\text{BOLD}}(t,n)) \in [0, 1.2).$$
+
+### 12.2 Scanner-Continuous BOLD, Resolvent Diffusion, & Tonic Set Maintenance ([empirical_bridge.py](vbjax/app/visual_search/empirical_bridge.py))
+- **Connectome SAR Resolvent & Tonic Blocks (`simulate_continuous_run_bold`)**: Symmetric degree-normalized effective connectivity $\tilde{C} = D_{\text{floor}}^{-1/2} C_{\text{sym}} D_{\text{floor}}^{-1/2}$ (`deg_floor=1.0` default for CoCoMac-76; `1e-3` for Schaefer-100) diffuses intrinsic Ornstein-Uhlenbeck noise via truncated Neumann series $R_{\text{net}} = \sum_{k=0}^{r} g_{\text{sar}}^k \tilde{C}^k$ (`resolvent_order` `2` or `3`) and mixes task drives ($0.85\,u + 0.15\,u\,\tilde{C}^\top$). Intra-block ITIs hold sustained prefrontal/attentional set drives (`block_schedule_idx`, `tonic_drives_76`) smoothed over `drive_tau_s` (`1.2–1.8 s`), eliminating artificial inter-trial drop-to-rest oscillation.
+- **Matched Spectral Filtering & Differentiable GLM (`apply_matched_bold_filter`, `glm_betas_jax`)**: Simulated BOLD is downsampled at scanner TR (`3.0 s` for `ds003500`, `1.5 s` for `ds000119`), filtered via $F = I - Q Q^\top$ (`0.0039 Hz` matching `quasiraw` rather than `0.01 Hz` `preproc`, which wipes out slow `ANTI > VGS` block variance), z-scored per ROI, and regressed against exact SPM-HRF BIDS design matrices (`glm_betas_jax`). `compute_split_glm_metrics` and `masked_vec_cosine` separate the `13` early visual ROIs from the `87` non-visual (`nonvis`) and frontoparietal executive (`exec_all`) ROIs to prevent `9`-vs-`1` visual-load leverage (`r = +0.880` for pure HRF boxcar on `vis`) from masking non-visual deficits.
+- **Differentiable Hazard RT (`predict_differentiable_rt`)**: Expected reaction time weights step survival by sigmoid stopping hazard $h_t = \sigma((\max_c p_{t,c} - \text{thresh}) / \text{temp})$ across fixations.
+
+### 12.3 Native Human HCP `Schaefer-100`, Dorsal Salience-IOR, & Subcortical Race Extensions
+- **Native `Schaefer-100` (`atlas_mode="schaefer100"`, [schaefer100_connectome.py](vbjax/app/visual_search/schaefer100_connectome.py))**: Maps ENIGMA HCP (`n=207`) structural connectivity from `7Networks` to `17Networks` order with verified `0.0 mm` centroid correspondence (`P_100 = I_100`, `2,214` structural edges including `542` inter-hemispheric callosal edges vs. CoCoMac-76's `38`). Using `symmetric_motor=True` gives opponent saccade parity (`ds000119`); on balanced `3x3` arrays (`ds003500` Exp 4), `symmetric_motor=False` prevents L/R `FEF` antisymmetry cancellation.
+- **Active IOR & Dorsal Salience-IOR Priority Routing ([model.py](vbjax/app/visual_search/model.py), [train.py](vbjax/app/visual_search/train.py))**: `periph_forward` attenuates visited locations by $\max(1 - \text{ior}\cdot \text{visited}, 0)$ prior to pooling; when `ior_suppression > 0` in `make_rollout`, a zero-oracle `16x16` retinotopic contrast map attenuated by cumulative Posner IOR (`exp(-10 d^2)`) and modulated by `FEF` bias routes multi-saccade trajectories cleanly across distinct array items without chaining open-loop `delta` drift.
+- **Cortical Drift Noise & Subcortical SC Race**: Step-level Gaussian noise (`cortical_noise_std` via `noise_key`) slows perceptual deliberation cleanly, while Exp 3A couples a fast `V1 -> Superior Colliculus` onset capture against proactive `PFCDL` suppression and reactive `dACC` (`CCA`) midline-crossing correction.
+
+### 12.4 Summary of Empirical Fit Benchmarks (`ds003500` & `ds000119`, Round 1 & Round 2)
+Unit tests (`pytest -v vbjax/tests/test_empirical_fitting.py vbjax/tests/test_next_experiments.py`) pass `6/6`. Key held-out `Test` metrics vs. empirical noise ceilings:
+
+| Dataset & Configuration | Behavioral Highlight | `Test FC r` | `All-100 GLM r` | `NonVis-87 GLM r` (`Exec`) | Key Mechanistic Result |
+|---|---|---:|---:|---:|---|
+| **`ds003500` Round-1 `arm3` (`CoCoMac-76`)** | `Feat9=1.000`, `Conj9=0.621` (`+214ms`) | `+0.345` (`P_adapt +0.371`) | `A>S +0.735`, `NG>G +0.553` | `A>S +0.198`, `NG>G +0.401` | Strict `s_new=0` collapses `Feat1=0.469` |
+| **`ds003500` Exp 1 (`NonVis-FT` + Tonic)** | Preserved (`Feat9=0.984, Conj9=0.660`) | **`+0.357`** | `A>S +0.741`, `NG>G +0.622` | `A>S +0.349`, `NG>G +0.542` (`+0.500`) | Cuts visual reliance; lifts `nonvis_87` |
+| **`ds003500` Exp 2 (`HCP Schaefer-100`)** | `s_new=0`: `Feat1=1.00, Feat9NoGo=0.99` | `+0.226` (`s_new=0.2: +0.219`) | `A>S +0.507`, `NG>G +0.365` | `A>S +0.234`, `NG>G +0.193` | **Rescues strict anatomy `s_new=0.0`** |
+| **`ds003500` Exp 3B (`2D ADHD Grid`)** | `Conj9 RT: 0.789s -> 0.976s`, `fp: 0 -> 0.23` | — | — | — | Fixes 1D gain RT speedup inversion |
+| **`ds003500` Exp 4 (`16x16` IOR `4/7-Sac`)** | `Slots: 2.00 -> 4.80 -> 7.54/9`; `NoGo9=0.660` | `+0.333 / +0.326` | `NG>G +0.563 / +0.553` | `NG>G +0.438 / +0.420` | Unlocks scan; needs target-found WM latch |
+| **`ds000119` Round-1 `arm3` (`CoCoMac-76`)** | `VGS=0.746`, `ANTI=0.727` (`EC=0.020`) | `+0.382` (`P_adapt +0.433`) | `T>F +0.602`, `A>V +0.431` | `T>F +0.525`, `A>V +0.470` (`+0.522`) | `0.01 Hz` `preproc` wipes out `A>V` (`-0.016`) |
+| **`ds000119` Exp 1 (`Tonic + 8-Sched + FT`)** | Preserved (`VGS=0.730`, `ANTI=0.656`) | **`+0.397`** | `T>F +0.668`, `A>V +0.537` | **`T>F +0.626`, `A>V +0.614` (`+0.641`)** | Trace `diff_std 0.726->0.412, r=+0.351` |
+| **`ds000119` Exp 2 (`HCP Schaefer-100`)** | `s_new=0`: `ANTI=0.65`; `s_new=0.2`: `0.73` | `+0.197 / +0.185` | `T>F +0.304`, `A>V +0.212` | `A>V +0.276` | `SPL->FEF` learned zero-shot (`SNR 1.71`) |
+| **`ds000119` Exp 3A (`SC Race + dACC Age`)** | `ANTI: 0.268->0.660`, **`EC: 0.377->0.031`** | — | — | — | Captures child-to-adult self-corrections |
+
+---
+
+## 13. Non-Verbal Foveal Stream Fitting (`ds000116` Oddball EEG-fMRI & `ds000148` Figural 2-Back)
+
+To evaluate persistent fast-weight context updating (`M`), EEG dipole generation, and prefrontal working-memory slot gating without language modules or overt eye movements, we implemented continuous-stream training and held-out evaluation harnesses (`fit_ds000116.py`, `fit_ds000148.py`, `run_oddball_nback_experiments.py`, plus `_readout_step_logits` / `make_stream_rollout` in `train.py` and `build_custom_eeg_leadfield` / `build_schaefer100_eeg_leadfield` / `compute_erp_dipole` in `forward_monitors.py`) paired with subject-stratified empirical bundles in `/mnt/tngark/open_fmind/`.
+
+### 13.1 Core Algorithmic Additions (`train.py`, `forward_monitors.py`, `fit_ds000116.py`, `fit_ds000148.py`)
+
+* **Continuous Stream Rollout (`make_stream_rollout`)**: Persists fast associative weights `M` across sequential foveal trials and resting ITIs with exact `0.05 s` zero-drift HRF subsampling (`TR = 2.0 s` in `ds000116`, `TR = 1.8 s` in `ds000148`).
+* **`ds000116` Multimodal EEG+fMRI Calibrations**:
+  1. Anchoring epoch EEG subtraction on the **preceding trial's blank tail `[550..600 ms)`** prevents `V1` sensory cancellation caused by `[0..20 ms)` baseline subtraction.
+  2. Outward cortical normal alignment (`0.5*orient_out + 0.5*radial`) paired with unilateral response asymmetry (`symmetric_motor=False`) captures empirical `Test` Left-Parietal+ / Right-Frontal- P300 dipole topography.
+  3. Separating Stage-2 OU-noise `FC` (`sigma=0.075`) from noise-free expected BOLD GLM traces while freezing behavioral decision heads prevents noise-seed overfitting.
+* **`ds000148` Figural 2-Back Slot Gating & Sparse Prior**:
+  1. Strictly luminance-equated `8`-figure streams (`FIGURES_8_EQUATED`) paired with alternating `PFCDL` `t%2` parity slots (`slot="pfc_2slot", timescale="hierarchical", topdown=True`) and an RMS-normalized 2-layer cortical comparator (`init_nback_comparator` / `apply_nback_comparator`).
+  2. Retaining a sparse anatomical prior (`prior_new_mean = -6.5`, `exp(-6.5) = 0.0015`) is mandatory in Stage 1 to prevent inter-regional crosstalk from smearing `t-2` vs `t-1` traces (denser `-3.8` collapsed to `Hit = 0.000`).
+
+### 13.2 Held-Out Experimental Summary (`Exps 1–5`, GPU `g3` + `9/9` Unit Tests Passing)
+
+| Experiment / Model Arm | Behavior (`Hit`, `FA`, `d'`, `RT`) | EEG (`34`-ch CAR) | `Test FC` (`r`, `r1`, `effR`) | Held-Out Non-Visual BOLD `r` | Key Insight / Tradeoff |
+| --- | --- | --- | :---: | --- | --- |
+| **`ds000116` Exp 1 (`Arm 1.0` `Reset M=0`)** | `1.000 / 0.000 / 4.653 / 0.221s` | `Topo +0.124, PZ -0.649` | `+0.230 (0.316, 20.6)` | `NV-87 +0.056 (Exec +0.089)` | Flat `||Delta M||_F = 0.03339` across standard train lengths |
+| **`ds000116` Exp 1 (`Arm 1.2` `Joint EEG+BOLD`)** | `1.000 / 0.000 / 4.653 / 0.251s` | **`Topo +0.629, PZ +0.753`** | `+0.239 (0.299, 21.6)` | **`NV-87 +0.178 (Preproc +0.163)`** | Double dissociation (`Exp 2`): P300 is firing-driven (`+0.599`), NonVis BOLD requires surprise (`-0.007` firing-only) |
+| **`ds000116` Exp 2 (`Size-Equated Zero-Shot`)** | `1.000 / 0.000 / 4.653 / 0.270s` | **`Topo +0.696, PZ +0.744`** | `+0.242` | **`NV-87 +0.243 (vis +0.169)`** | Rarity (`20% vs 80%`) on pixel-identical stimuli boosts `||Delta M||_F` (`+0.00441..+0.00500`) |
+| **`ds000116` Exp 4 (`Schaefer-100, s_new=0.20`)** | `1.000 / 0.000 / 4.653 / 0.223s` | `Topo +0.536,` **`PZ +0.834`** | `+0.238 (0.122, 56.2)` | **`NV-87 +0.644 (Exec +0.527)`** | Native human atlas `4x` boosts oddball NonVis GLM (`r_vis_13` quasiraw stays `-0.233`, preproc `+0.180`) |
+| **`ds000148` Exp 3 (`Arm 3.1` `Flat Stream`)** | `Hit 0.081, LureFA 0.508, d'_lure -1.420` | — | **`+0.263 (0.266, 24.2)`** | `TD NV-87 +0.520, LD +0.199` | Unstructured `M` suffers 1-back familiarity capture |
+| **`ds000148` Exp 3 (`Arm 3.2` `PFCDL 2-Slot`)** | **`Hit 1.000, LureFA 0.000, d'_lure +4.653`** | — | `+0.169 (0.575, 8.79)` | **`TD NV-87 +0.634, LD +0.724 (Exec +0.764)`** | Slot gating resolves lures cleanly; raises `r1_frac` synchrony |
+| **`ds000148` Exp 4 (`Schaefer-100, s_new=0.20`)** | `Hit 0.960, LureFA 0.000, DistFA 0.102` | — | `+0.116 (0.823, 3.40)` | **`TD NV-87 +0.690 (Exec +0.752), LD +0.668 (+0.706)`** | Top non-visual & executive GLM; `CoCoMac-76` retains higher `FC` (`+0.230`) |
+| **`ds000148` Exp 5 (`sg=0.65, noise=0.12`)** | **`LureFA 0.103`** (`d'_lure 3.479, Eff 2.270`) | — | — | Empirical `n=49`: `High RPM -31.3% LureFA` | Reproduces human `LureFA = 0.1012` & Neubauer-Fink efficiency trade-off |
+
+
+
+
 

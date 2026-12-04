@@ -378,3 +378,105 @@ def compute_neuro_homotopy_losses(
         "eeg_smooth": eeg_smooth,
     }
     return metabolic_loss, neuro_loss, metrics
+
+
+def build_custom_eeg_leadfield(
+    sensor_xyz_mm: onp.ndarray,
+    n_regions: int = 76,
+    common_avg_ref: bool = True,
+) -> Dict[str, Any]:
+    """Build quasi-static dipole lead-field G (C_eeg, N) for arbitrary ALS sensor coords (mm)."""
+    base_dir = os.path.dirname(__file__)
+    names: List[str] = []
+    centres: List[List[float]] = []
+    with open(os.path.join(base_dir, "centres.txt"), "r") as f:
+        for line in f.readlines()[:n_regions]:
+            parts = line.strip().split()
+            names.append(parts[0])
+            centres.append([float(parts[1]), float(parts[2]), float(parts[3])])
+    centres_np = onp.asarray(centres, dtype=onp.float32)
+    orient_np = onp.loadtxt(os.path.join(base_dir, "average_orientations.txt"), dtype=onp.float32)[
+        :n_regions
+    ]
+    areas_np = onp.loadtxt(os.path.join(base_dir, "areas.txt"), dtype=onp.float32)[:n_regions]
+    cortical_np = onp.loadtxt(os.path.join(base_dir, "cortical.txt"), dtype=onp.float32)[:n_regions]
+
+    pos_areas = areas_np[areas_np > 0]
+    mean_area = float(onp.mean(pos_areas)) if len(pos_areas) > 0 else 1.0
+    area_norm = (areas_np / (mean_area + 1e-8)).astype(onp.float32)
+
+    radial = centres_np / (onp.linalg.norm(centres_np, axis=-1, keepdims=True) + 1e-8)
+    orient_norm = orient_np / (onp.linalg.norm(orient_np, axis=-1, keepdims=True) + 1e-8)
+    orient_out = onp.where(
+        onp.sum(orient_norm * radial, axis=-1, keepdims=True) < 0.0, -orient_norm, orient_norm
+    )
+    eff_orient = 0.5 * orient_out + 0.5 * radial
+    eff_orient = eff_orient / (onp.linalg.norm(eff_orient, axis=-1, keepdims=True) + 1e-8)
+
+    sensors_np = onp.asarray(sensor_xyz_mm, dtype=onp.float32)
+    diff = sensors_np[:, None, :] - centres_np[None, :, :]
+    dist3 = (onp.sum(diff ** 2, axis=-1) ** 1.5) + (20.0 ** 3)
+    proj = onp.sum(diff * eff_orient[None, :, :], axis=-1)
+    raw_gain = cortical_np[None, :] * area_norm[None, :] * proj / dist3
+    if common_avg_ref:
+        raw_gain = raw_gain - onp.mean(raw_gain, axis=0, keepdims=True)
+    gain = (raw_gain / (onp.max(onp.abs(raw_gain)) + 1e-8)).astype(onp.float32)
+
+    active_mask = (cortical_np > 0.5) & (areas_np > 0.0)
+    return {
+        "names": names,
+        "centres": centres_np,
+        "active_mask": active_mask,
+        "sensor_coords": sensors_np,
+        "gain": gain,
+        "gain_jax": jax.device_put(gain),
+    }
+
+
+def build_schaefer100_eeg_leadfield(
+    sensor_xyz_mm: onp.ndarray,
+    common_avg_ref: bool = True,
+) -> Dict[str, Any]:
+    """Build quasi-static 100-parcel Schaefer EEG lead-field converting RAS -> ALS coords."""
+    from vbjax.app.visual_search.empirical_bridge import SCHAEFER100_17N_RAS
+
+    names = [r[0] for r in SCHAEFER100_17N_RAS]
+    ras = onp.asarray([r[1] for r in SCHAEFER100_17N_RAS], dtype=onp.float32)
+    # RAS (Right+, Ant+, Sup+) -> ALS (Ant+, Left+, Sup+)
+    centres_als = onp.stack([ras[:, 1], -ras[:, 0], ras[:, 2]], axis=-1)
+    orient_als = centres_als / (onp.linalg.norm(centres_als, axis=-1, keepdims=True) + 1e-8)
+
+    sensors_np = onp.asarray(sensor_xyz_mm, dtype=onp.float32)
+    diff = sensors_np[:, None, :] - centres_als[None, :, :]
+    dist3 = (onp.sum(diff ** 2, axis=-1) ** 1.5) + (20.0 ** 3)
+    proj = onp.sum(diff * orient_als[None, :, :], axis=-1)
+    if common_avg_ref:
+        proj = proj / dist3
+        proj = proj - onp.mean(proj, axis=0, keepdims=True)
+    else:
+        proj = proj / dist3
+    gain = (proj / (onp.max(onp.abs(proj)) + 1e-8)).astype(onp.float32)
+    return {
+        "names": names,
+        "centres": centres_als,
+        "active_mask": onp.ones((100,), dtype=bool),
+        "sensor_coords": sensors_np,
+        "gain": gain,
+        "gain_jax": jax.device_put(gain),
+    }
+
+
+def compute_erp_dipole(
+    x_trace: jax.Array,
+    y_trace: jax.Array,
+    surprise_trace: jax.Array,
+    surp_weight: float = 0.45,
+    firing_weight: float = 0.55,
+) -> jax.Array:
+    """Outward cortical ERP current combining depolarization and Delta-M context updating."""
+    d_inv_sqrt = 1.0 / np.sqrt(float(y_trace.shape[-1]))
+    y_norm = np.sqrt(np.sum(y_trace * y_trace, axis=-1) + 1e-8) * d_inv_sqrt
+    x_norm = np.sqrt(np.sum(x_trace * x_trace, axis=-1) + 1e-8) * d_inv_sqrt
+    act_drive = y_norm - 0.35 * x_norm
+    surp_drive = np.sum(surprise_trace, axis=-1) * d_inv_sqrt
+    return firing_weight * act_drive + surp_weight * surp_drive
