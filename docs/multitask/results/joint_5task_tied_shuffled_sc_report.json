@@ -1,0 +1,156 @@
+{
+  "config": {
+    "d_model": 64,
+    "n_heads": 8,
+    "d_k": 16,
+    "dt_ms": 25.0,
+    "v_c": 3.0,
+    "coupling_g": 0.85,
+    "tau_adapt_ms": 150.0,
+    "use_error_port": true,
+    "precision_mode": "dual",
+    "shared_kv_basis": true,
+    "tie_regions": true,
+    "connectome_mode": "shuffled",
+    "supervise_openneuro_brain": true,
+    "use_tribe_features": true,
+    "include_seeg_music": true,
+    "n_steps": 400,
+    "lr_max": 0.0035,
+    "lr_min": 0.00035000000000000005,
+    "warmup_steps": 25,
+    "weight_decay": 0.0001,
+    "clip_norm": 1.5,
+    "matmul_precision": "tensorfloat32",
+    "seed": 42,
+    "balanced_grad": true,
+    "w_116": 1.0,
+    "w_148": 1.0,
+    "w_3500": 1.0,
+    "w_seeg_speech": 1.0,
+    "w_seeg_music": 1.0,
+    "batch_openneuro": 12,
+    "batch_seeg": 8,
+    "seeg_checkpoint_block": 20,
+    "seeg_warmup_steps": 20,
+    "eval_every": 100
+  },
+  "param_counts": {
+    "core": 46214,
+    "seeg_monitor": 2249,
+    "total": 48463
+  },
+  "device": "cuda:0",
+  "max_lag": 3,
+  "wall_s": 283.46,
+  "step_median_ms": 533.0,
+  "peak_vram_mb": 3245.3,
+  "loss_trace": [
+    {
+      "step": 0,
+      "l116": 2.7766,
+      "l148": 2.1025,
+      "l3500": 1.9223,
+      "lspeech": 1.2405,
+      "lmusic": 1.2832,
+      "gnorm": 1.0
+    },
+    {
+      "step": 99,
+      "l116": 1.783,
+      "l148": 1.5147,
+      "l3500": 1.2879,
+      "lspeech": 1.2486,
+      "lmusic": 1.2438,
+      "gnorm": 1.0
+    },
+    {
+      "step": 199,
+      "l116": 1.8693,
+      "l148": 1.5073,
+      "l3500": 1.2354,
+      "lspeech": 1.1643,
+      "lmusic": 1.1662,
+      "gnorm": 1.0
+    },
+    {
+      "step": 299,
+      "l116": 1.5612,
+      "l148": 1.4928,
+      "l3500": 1.1736,
+      "lspeech": 1.2018,
+      "lmusic": 1.2271,
+      "gnorm": 1.0
+    },
+    {
+      "step": 399,
+      "l116": 1.4493,
+      "l148": 1.5111,
+      "l3500": 1.119,
+      "lspeech": 1.178,
+      "lmusic": 1.2379,
+      "gnorm": 1.0
+    }
+  ],
+  "final_eval": {
+    "ds000116_test": {
+      "beh_auroc": 0.2822,
+      "train_glm_tgt_std_cos": 0.3829,
+      "test_glm_tgt_std_cos": 0.3683,
+      "test_p300_topo_cos": 0.5891,
+      "test_fc_r": 0.542
+    },
+    "ds000148_test": {
+      "beh_auroc": 0.6694,
+      "beh_tgt_vs_lure_auroc": 0.457,
+      "test_glm_tgt_dist_cos": 0.5506,
+      "test_glm_lure_dist_cos": 0.7163,
+      "test_fc_r": 0.4565
+    },
+    "ds003500_test": {
+      "beh_auroc": 0.639,
+      "train_glm_arr_sng_cos": 0.8019,
+      "test_glm_arr_sng_cos": 0.7987,
+      "test_glm_conj_feat_cos": -0.2435,
+      "test_fc_r": 0.484
+    },
+    "seeg_speech_val": {
+      "val_r_cov_unseen": 0.0129,
+      "val_r_cov_traincohort": 0.0123,
+      "val_r_top10_tr_unseen": 0.128,
+      "val_r_nonaud_unseen": -0.0056,
+      "val_r_aud_temp_unseen": 0.1156,
+      "true_val_ceiling_top10_tr": 0.1759,
+      "true_val_ceiling_cov": 0.0336,
+      "val_mse_unseen": 0.8587,
+      "sim_dynamics": {
+        "tau_1e_s": 0.125,
+        "diff_norm_std": 0.4778
+      }
+    },
+    "seeg_music_val": {
+      "val_r_cov_unseen": -0.0036,
+      "val_r_cov_traincohort": 0.0079,
+      "val_r_top10_tr_unseen": 0.0599,
+      "val_r_nonaud_unseen": -0.0138,
+      "val_r_aud_temp_unseen": 0.0468,
+      "true_val_ceiling_top10_tr": 0.1204,
+      "true_val_ceiling_cov": 0.0287,
+      "val_mse_unseen": 0.8341,
+      "sim_dynamics": {
+        "tau_1e_s": 0.1,
+        "diff_norm_std": 0.5239
+      }
+    },
+    "seeg_rest_val": {
+      "sim_dynamics": {
+        "tau_1e_s": 0.025,
+        "diff_norm_std": 1.2027
+      },
+      "emp_dynamics": {
+        "tau_1e_s": 0.05,
+        "diff_norm_std": 0.8352
+      }
+    }
+  }
+}

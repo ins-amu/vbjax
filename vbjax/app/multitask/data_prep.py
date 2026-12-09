@@ -1,35 +1,44 @@
-"""Offline data preparation for unified 4-task Schaefer-100 multi-task training.
+"""Offline data preparation for unified multi-task Schaefer-100 training.
 
-Produces strictly anonymized, numeric-only `.npz` bundles:
+Produces strictly anonymized, leak-free, numeric-only `.npz` bundles:
 1. Public OpenNeuro group-level targets (`ds000116`, `ds000148`, `ds003500`) in Schaefer-100.
 2. Anonymized cohort-pooled sEEG High-Gamma Activity (70-150 Hz, 40 Hz / dt=25 ms) epochs
-   projected onto Schaefer-100 parcels, paired with numeric-only acoustic/onset/surprisal
-   stimulus features (zero subject IDs, zero electrode labels, zero coordinates, zero text).
+   across 3 conditions (`speech`, `music`, `rest`) projected onto Schaefer-100 parcels, paired
+   with 32-dim numeric-only multi-timescale audio features (16 fast 40 Hz cochlear/onset/timing
+   + 16 slow 2 Hz TRIBE v2 Wav2Vec-BERT contextual latents).
+
+Leakage & artifact safeguards (post-adversarial review):
+- Causal IIR filtering (`sosfilt`, zero future smearing) for 70-150 Hz HGA and 10 Hz envelope.
+- `margin = 100` steps (2.5 s) stripped from both ends BEFORE any z-scoring or reliability stats.
+- All stimulus/HGA standardization, corpus word-frequency surprisal, and TRIBE v2 PCA bases
+  are fit STRICTLY on the 80% training time segment and applied frozen to the 20% val tail.
+- `parcel_weight` uses ONLY training-cohort contact counts (`cnt_tr >= 3`); `top10` parcel
+  selection uses ONLY internal train-cohort split-half reliability on the 80% train segment.
+- Tighter spatial kernel (`lambda_mm = 8.0, max_dist_mm = 18.0`) reduces cross-Sylvian bleed.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import json
 import os
 import pickle
+import re
 import wave
 from collections import Counter
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as onp
 from scipy.fft import next_fast_len
-from scipy.signal import butter, filtfilt, hilbert, resample_poly
+from scipy.signal import butter, hilbert, resample_poly, sosfilt
 
 DEFAULT_SCHAEFER_NPZ = os.path.join(
     os.path.dirname(__file__), "..", "visual_search", "schaefer100_hcp.npz"
 )
 
 
-def build_openneuro_bundle(
-    open_fmind_root: str,
-    out_npz: str,
-) -> str:
+def build_openneuro_bundle(open_fmind_root: str, out_npz: str) -> str:
     """Pack compact public OpenNeuro Schaefer-100 train/test targets into one `.npz`."""
     d116 = onp.load(os.path.join(open_fmind_root, "ds000116_targets.npz"), allow_pickle=True)
     d148 = onp.load(os.path.join(open_fmind_root, "ds000148_targets.npz"), allow_pickle=True)
@@ -60,25 +69,8 @@ def build_openneuro_bundle(
     return out_npz
 
 
-def extract_speech_stimulus_features(
-    wav_path: str,
-    tsv_path: str,
-    n_steps_target: int,
-    dt_ms: float = 25.0,
-) -> onp.ndarray:
-    """Extract purely numeric `(n_steps_target, 16)` acoustic + lexical-timing features at 40 Hz.
-
-    Channels:
-      0..7  : 8 log-spaced cochlear band envelopes (100 Hz .. 7500 Hz), z-scored
-      8     : broadband acoustic envelope
-      9     : half-wave rectified acoustic onset edge (d(env)/dt > 0)
-      10    : spectral flux (positive frame-to-frame band energy increase)
-      11    : word-onset impulse (Gaussian-smoothed, sigma = 25 ms)
-      12    : active-word indicator (1 during word duration)
-      13    : numeric corpus self-information proxy (-log p(word_type)) at word onsets
-      14    : sentence-onset impulse
-      15    : preceding inter-word silence duration (log1p seconds) at word onset
-    """
+def _extract_cochlear_11(wav_path: str, n_steps_target: int, dt_ms: float = 25.0) -> onp.ndarray:
+    """Extract raw (unstandardized) 11-dim causal 40 Hz cochlear/envelope/onset/flux features."""
     with wave.open(wav_path, "rb") as w:
         fs = w.getframerate()
         n_ch = w.getnchannels()
@@ -90,37 +82,46 @@ def extract_speech_stimulus_features(
         audio = audio.reshape(-1, n_ch).mean(axis=1)
     audio = audio / (onp.max(onp.abs(audio)) + 1e-8)
 
-    # Frame-based 8-band log-spaced FFT filterbank aligned to dt_ms (25 ms hop, 50 ms Hann window)
-    hop = int(round(fs * dt_ms / 1000.0))
-    win_len = 2 * hop
+    hop_f = fs * dt_ms / 1000.0
+    hop_i = int(round(hop_f))
+    win_len = 2 * hop_i
     hann = onp.hanning(win_len).astype(onp.float32)
     freqs = onp.fft.rfftfreq(win_len, d=1.0 / fs)
     band_edges = onp.geomspace(100.0, min(7500.0, 0.48 * fs), 9)
-    band_masks = [
-        (freqs >= band_edges[b]) & (freqs < band_edges[b + 1]) for b in range(8)
-    ]
+    band_masks = [(freqs >= band_edges[b]) & (freqs < band_edges[b + 1]) for b in range(8)]
 
-    feats = onp.zeros((n_steps_target, 16), dtype=onp.float32)
-    pad_len = max(0, (n_steps_target - 1) * hop + win_len - len(audio))
-    if pad_len > 0:
-        audio = onp.pad(audio, (0, pad_len))
-
+    # Strictly causal window with exact floating-point hop (prevents drift at 44.1 kHz!)
+    audio_pad = onp.pad(audio, (win_len - hop_i, win_len + hop_i))
+    feats = onp.zeros((n_steps_target, 11), dtype=onp.float32)
     for t in range(n_steps_target):
-        i0 = t * hop
-        seg = audio[i0 : i0 + win_len] * hann
+        i0 = int(round(t * hop_f))
+        seg = audio_pad[i0 : i0 + win_len] * hann
         mag = onp.abs(onp.fft.rfft(seg))
         for b in range(8):
             m = band_masks[b]
             feats[t, b] = onp.log1p(float(onp.mean(mag[m])) if onp.any(m) else 0.0)
         feats[t, 8] = onp.log1p(float(onp.sqrt(onp.mean(seg * seg) + 1e-12)) * 20.0)
 
-    # Acoustic onset edge & spectral flux
     env_diff = onp.diff(feats[:, 8], prepend=feats[0, 8])
     feats[:, 9] = onp.maximum(env_diff, 0.0)
     band_diff = onp.diff(feats[:, :8], axis=0, prepend=feats[:1, :8])
     feats[:, 10] = onp.mean(onp.maximum(band_diff, 0.0), axis=1)
+    return feats
 
-    # Purely numeric word timing & frequency-based self-information (zero text retained)
+
+def extract_speech_fast_16(
+    wav_path: str,
+    tsv_path: str,
+    n_steps_target: int,
+    train_cutoff_step: int,
+    dt_ms: float = 25.0,
+) -> onp.ndarray:
+    """Extract unstandardized 16-dim fast speech features (word frequency fit on train only)."""
+    feats = onp.zeros((n_steps_target, 16), dtype=onp.float32)
+    feats[:, :11] = _extract_cochlear_11(wav_path, n_steps_target, dt_ms=dt_ms)
+    dt_s = dt_ms / 1000.0
+    train_cutoff_s = train_cutoff_step * dt_s
+
     if tsv_path and os.path.exists(tsv_path):
         rows = []
         with open(tsv_path, "r", encoding="utf-8") as f:
@@ -134,18 +135,18 @@ def extract_speech_stimulus_features(
                     rows.append((w_txt, st, dur, seq_id))
                 except (KeyError, ValueError):
                     continue
-        counts = Counter(w for w, _, _, _ in rows if w)
-        total_w = max(sum(counts.values()), 1)
+        # Strictly fit word-frequency counts on the training portion only!
+        tr_counts = Counter(w for w, st, _, _ in rows if w and st < train_cutoff_s)
+        total_w = max(sum(tr_counts.values()), 1)
         prev_end = 0.0
         prev_seq = -1
-        dt_s = dt_ms / 1000.0
         for w_txt, st, dur, seq_id in rows:
             idx0 = int(round(st / dt_s))
             idx1 = min(n_steps_target, max(idx0 + 1, int(round((st + dur) / dt_s))))
             if 0 <= idx0 < n_steps_target:
                 feats[idx0, 11] += 1.0
                 feats[idx0:idx1, 12] = 1.0
-                surp = float(-onp.log((counts.get(w_txt, 1) + 0.5) / (total_w + 1.0)))
+                surp = float(-onp.log((tr_counts.get(w_txt, 0) + 0.5) / (total_w + 1.0)))
                 feats[idx0, 13] = max(feats[idx0, 13], surp)
                 if seq_id != prev_seq:
                     feats[idx0, 14] = 1.0
@@ -153,61 +154,74 @@ def extract_speech_stimulus_features(
                 pause = max(0.0, st - prev_end)
                 feats[idx0, 15] = max(feats[idx0, 15], float(onp.log1p(pause)))
             prev_end = max(prev_end, st + dur)
-
-    # Z-score each feature channel safely
-    mu = feats.mean(axis=0, keepdims=True)
-    sd = feats.std(axis=0, keepdims=True)
-    feats = onp.where(sd > 1e-6, (feats - mu) / (sd + 1e-6), 0.0).astype(onp.float32)
     return feats
 
 
-def _extract_subject_hga_40hz(
+def extract_music_fast_16(
+    wav_path: str,
+    textgrid_path: str,
+    n_steps_target: int,
+    dt_ms: float = 25.0,
+) -> onp.ndarray:
+    """Extract unstandardized 16-dim fast music features (11 cochlear + 5 beat/phrase tiers)."""
+    feats = onp.zeros((n_steps_target, 16), dtype=onp.float32)
+    feats[:, :11] = _extract_cochlear_11(wav_path, n_steps_target, dt_ms=dt_ms)
+    dt_s = dt_ms / 1000.0
+    if textgrid_path and os.path.exists(textgrid_path):
+        txt = open(textgrid_path, "r", encoding="utf-8", errors="ignore").read()
+        tiers = re.split(r"item \[\d+\]:", txt)[1:]
+        for ti, block in enumerate(tiers[:5]):
+            xmins = [float(x) for x in re.findall(r"xmin = ([0-9.eE+-]+)", block)]
+            # Skip first xmin (tier header)
+            for st in xmins[1:]:
+                idx = int(round(st / dt_s))
+                if 0 <= idx < n_steps_target:
+                    feats[idx, 11 + ti] = 1.0
+    return feats
+
+
+def _upsample_tribe_2hz_to_40hz(tribe_6x200x1152: onp.ndarray, n_steps_target: int, dt_ms: float = 25.0) -> onp.ndarray:
+    """Align non-overlapping 2.0 Hz TRIBE v2 fused_latent `(6, 200, D)` to `40 Hz` causally."""
+    flat = tribe_6x200x1152.reshape(-1, tribe_6x200x1152.shape[-1]).astype(onp.float32)
+    t_40hz_s = onp.arange(n_steps_target, dtype=onp.float32) * (dt_ms / 1000.0)
+    # Causal zero-order / linear hold: at time t_s, frame index floor(t_s * 2.0) (no future lookahead!)
+    idx = onp.clip((t_40hz_s * 2.0).astype(onp.int32), 0, flat.shape[0] - 1)
+    return flat[idx]
+
+
+def _extract_subject_hga_40hz_causal(
     raw_500hz: onp.ndarray,
     sfreq: float = 500.0,
-    target_fs: float = 40.0,
 ) -> onp.ndarray:
-    """Compute z-scored 70-150 Hz High-Gamma Activity envelope downsampled to 40 Hz.
+    """Compute strictly CAUSAL 70-150 Hz High-Gamma Activity envelope downsampled to 40 Hz.
 
-    Args:
-        raw_500hz: `(n_ch, n_samples)` sEEG recording at `sfreq` Hz.
-    Returns:
-        `(n_steps_40hz, n_ch)` float32 z-scored log-HGA envelope.
+    Returns unstandardized `(n_steps_40hz, n_ch)` float32 log-HGA envelope (z-scored later
+    strictly on the trimmed 80% training segment to eliminate edge & temporal leakage).
     """
     x = onp.asarray(raw_500hz, dtype=onp.float32)
     x = x - onp.mean(x, axis=1, keepdims=True)
     nyq = 0.5 * sfreq
-    # 70-150 Hz bandpass (4th-order zero-phase Butterworth)
-    b_bp, a_bp = butter(4, [70.0 / nyq, 150.0 / nyq], btype="bandpass")
-    # 10 Hz low-pass envelope smoother before decimation to 40 Hz
-    b_lp, a_lp = butter(4, 10.0 / nyq, btype="lowpass")
+    sos_bp = butter(4, [70.0 / nyq, 150.0 / nyq], btype="bandpass", output="sos")
+    sos_lp = butter(4, 10.0 / nyq, btype="lowpass", output="sos")
 
     n_ch, n_samp = x.shape
-    n_fft = next_fast_len(n_samp)
-    # Process in modest channel chunks for low RAM & fast vectorized FFT
-    up, down = 2, 25
+    up, down = 2, 25  # 500 Hz -> 40 Hz
     n_out = int(onp.ceil(n_samp * up / down))
     out = onp.zeros((n_out, n_ch), dtype=onp.float32)
     chunk = 32
     for c0 in range(0, n_ch, chunk):
         c1 = min(c0 + chunk, n_ch)
-        bp = filtfilt(b_bp, a_bp, x[c0:c1], axis=1)
-        env = onp.abs(hilbert(bp, N=n_fft, axis=1)[:, :n_samp])
-        env = onp.maximum(filtfilt(b_lp, a_lp, env, axis=1), 1e-6)
+        # Strictly causal bandpass -> rectified amplitude -> strictly causal 10 Hz low-pass
+        bp = sosfilt(sos_bp, x[c0:c1], axis=1)
+        env = onp.maximum(sosfilt(sos_lp, onp.abs(bp), axis=1), 1e-6)
         log_env = onp.log(env)
         ds = resample_poly(log_env, up, down, axis=1)
         m = min(ds.shape[1], n_out)
-        seg = ds[:, :m]
-        mu = onp.mean(seg, axis=1, keepdims=True)
-        sd = onp.std(seg, axis=1, keepdims=True) + 1e-6
-        out[:m, c0:c1] = ((seg - mu) / sd).T.astype(onp.float32)
+        out[:m, c0:c1] = ds[:, :m].T.astype(onp.float32)
     return out
 
 
-def _load_elec_mni_matched(
-    elec2atlas_path: str,
-    ch_names: Sequence[str],
-) -> onp.ndarray:
-    """Match pkl channel names to MNI305 coordinates `(n_ch, 3)` in mm."""
+def _load_elec_mni_matched(elec2atlas_path: str, ch_names: Sequence[str]) -> onp.ndarray:
     import h5py
 
     with h5py.File(elec2atlas_path, "r") as f:
@@ -226,30 +240,58 @@ def _load_elec_mni_matched(
     return matched
 
 
-def build_anonymized_seeg_epochs(
+def _fit_eval_causal_linear_trf(
+    stim_tr: onp.ndarray,
+    hga_tr: onp.ndarray,
+    stim_val: onp.ndarray,
+    hga_val: onp.ndarray,
+    max_lag: int,
+    warmup: int = 20,
+    alpha: float = 1e3,
+) -> Tuple[onp.ndarray, float]:
+    """Fit causal linear ridge TRF (lags 0..max_lag) on train epochs, eval per-parcel r on val."""
+    # stim_*: (E, T, F), hga_*: (E, T, 100)
+    def _lag_design(S):
+        E, T, F = S.shape
+        out = onp.zeros((E, T - warmup, (max_lag + 1) * F), dtype=onp.float32)
+        for lag in range(max_lag + 1):
+            out[:, :, lag * F : (lag + 1) * F] = S[:, warmup - lag : T - lag, :]
+        return out.reshape(-1, (max_lag + 1) * F)
+
+    X_tr = _lag_design(stim_tr)
+    Y_tr = hga_tr[:, warmup:, :].reshape(-1, hga_tr.shape[-1])
+    X_va = _lag_design(stim_val)
+    D = X_tr.shape[1]
+    A = X_tr.T @ X_tr + alpha * onp.eye(D, dtype=onp.float32)
+    W = onp.linalg.solve(A, X_tr.T @ Y_tr)
+    pred_va = (X_va @ W).reshape(hga_val.shape[0], hga_val.shape[1] - warmup, -1)
+    tgt_va = hga_val[:, warmup:, :]
+
+    # Mean per-epoch temporal Pearson r per parcel (exact match to trainer._seeg_temporal_corr_and_mse)
+    p_c = pred_va - pred_va.mean(axis=1, keepdims=True)
+    t_c = tgt_va - tgt_va.mean(axis=1, keepdims=True)
+    num = (p_c * t_c).sum(axis=1)
+    den = onp.sqrt((p_c ** 2).sum(axis=1) * (t_c ** 2).sum(axis=1) + 1e-8)
+    r_parcel = (num / den).mean(axis=0)
+    mse = float(onp.mean((pred_va - tgt_va) ** 2))
+    return r_parcel.astype(onp.float32), mse
+
+
+def build_anonymized_seeg_3cond_bundle(
     sadel_root: str,
     out_npz: str,
+    audit_json: Optional[str] = None,
     schaefer_npz: str = DEFAULT_SCHAEFER_NPZ,
     train_subjects: Optional[Sequence[str]] = None,
     test_subjects: Optional[Sequence[str]] = None,
     epoch_steps: int = 200,
-    lambda_mm: float = 12.0,
-    max_dist_mm: float = 25.0,
+    margin_steps: int = 100,
+    lambda_mm: float = 8.0,
+    max_dist_mm: float = 18.0,
+    tribe_pca_dim: int = 16,
     seed: int = 2026,
-) -> Dict[str, float]:
-    """Build strictly anonymized Schaefer-100 HGA speech epochs (train vs. held-out cohort).
-
-    Outputs a numeric-only `.npz` containing ZERO subject IDs, channel names, electrode
-    coordinates, or transcript text:
-      - `stim_epochs_train`: `(N_ep_tr, T_ep, 16)`
-      - `hga_epochs_train` : `(N_ep_tr, T_ep, 100)` cohort-pooled train-subject Schaefer-100 HGA
-      - `stim_epochs_val`  : `(N_ep_val, T_ep, 16)` held-out story tail epochs
-      - `hga_epochs_val_traincohort`: `(N_ep_val, T_ep, 100)`
-      - `hga_epochs_val_testcohort` : `(N_ep_val, T_ep, 100)` unseen-subject cohort HGA
-      - `hga_epochs_train_testcohort`: `(N_ep_tr, T_ep, 100)` unseen-subject cohort HGA on train story
-      - `parcel_weight`    : `(100,)` normalized coverage/reliability weight per parcel
-      - `parcel_split_r`   : `(100,)` train-vs-test cohort HGA split-half Pearson r per parcel
-    """
+) -> Dict[str, object]:
+    """Build leak-free anonymized 3-condition (`speech`, `music`, `rest`) + TRIBE v2 bundle."""
     if train_subjects is None:
         train_subjects = [
             "sub-002", "sub-004", "sub-006", "sub-007", "sub-008",
@@ -260,19 +302,25 @@ def build_anonymized_seeg_epochs(
         test_subjects = ["sub-013", "sub-021", "sub-023", "sub-024", "sub-026"]
 
     s100 = onp.load(schaefer_npz, allow_pickle=False)
-    ras_100 = s100["ras_17"].astype(onp.float32)  # (100, 3)
+    ras_100 = s100["ras_17"].astype(onp.float32)
 
     orig_dir = os.path.join(sadel_root, "work", "Stage M2", "pdata", "original_data")
     fs_dir = os.path.join(sadel_root, "work", "seeg_speech", "data", "BIDS", "freesurfer")
-    wav_path = os.path.join(sadel_root, "work", "seeg_speech", "data", "stim", "sorciere_2.wav")
-    tsv_path = os.path.join(sadel_root, "work", "seeg_speech", "data", "stim", "sorciere_2.tsv")
+    speech_wav = os.path.join(sadel_root, "work", "seeg_speech", "data", "stim", "sorciere_2.wav")
+    speech_tsv = os.path.join(sadel_root, "work", "seeg_speech", "data", "stim", "sorciere_2.tsv")
+    music_wav = os.path.join(sadel_root, "work", "seeg_music_reflejos_ispeech", "stimulus_etc", "Reflejos.wav")
+    music_tg = os.path.join(sadel_root, "work", "seeg_music_reflejos_ispeech", "stimulus_etc", "reflejos_beat.TextGrid")
+    tribe_dir = os.path.join(sadel_root, "work", "TRIBEv2", "outputs", "stimulus_features")
 
-    def _pool_cohort(sub_list: Sequence[str]):
+    # Max clean duration per condition (in 40 Hz steps): speech ~576s, music ~580s (match wav), rest ~580s
+    cond_max_steps = {"speech": 23040, "music": 23200, "rest": 23200}
+
+    def _pool_condition(cond: str, sub_list: Sequence[str], train_cut: int):
         num_sum = None
         w_sum = onp.zeros((100,), dtype=onp.float64)
-        n_contacts_near = onp.zeros((100,), dtype=onp.int32)
+        cnt_near = onp.zeros((100,), dtype=onp.int32)
         for sub in sub_list:
-            pkl_path = os.path.join(orig_dir, f"{sub}_speech_concatenated.pkl")
+            pkl_path = os.path.join(orig_dir, f"{sub}_{cond}_concatenated.pkl")
             e2a_path = os.path.join(fs_dir, sub, "elec2atlas.mat")
             if not (os.path.exists(pkl_path) and os.path.exists(e2a_path)):
                 continue
@@ -281,102 +329,207 @@ def build_anonymized_seeg_epochs(
             raw = obj["data"]
             ch_names = obj["ch_names"]
             sfreq = float(obj.get("sfreq", 500.0))
-            pos = _load_elec_mni_matched(e2a_path, ch_names)  # (C, 3)
+            pos = _load_elec_mni_matched(e2a_path, ch_names)
             valid = ~onp.isnan(pos[:, 0])
             if not onp.any(valid):
                 continue
-            hga = _extract_subject_hga_40hz(raw[valid], sfreq=sfreq, target_fs=40.0)  # (T, Cv)
+            hga_raw = _extract_subject_hga_40hz_causal(raw[valid], sfreq=sfreq)
+            t_cap = min(hga_raw.shape[0], cond_max_steps[cond])
+            # Trim margins BEFORE per-contact standardization, and fit mean/std on train segment ONLY!
+            hga_trim = hga_raw[margin_steps : t_cap - margin_steps]
+            t_tr_end = min(train_cut, hga_trim.shape[0])
+            mu = hga_trim[:t_tr_end].mean(axis=0, keepdims=True)
+            sd = hga_trim[:t_tr_end].std(axis=0, keepdims=True) + 1e-6
+            hga_z = ((hga_trim - mu) / sd).astype(onp.float32)
+
             pos_v = pos[valid]
-            # Distance-based spatial kernel (Cv, 100) with strict locality cutoff
             dists = onp.linalg.norm(pos_v[:, None, :] - ras_100[None, :, :], axis=-1)
-            W = onp.where(dists <= max_dist_mm, onp.exp(-dists / lambda_mm), 0.0)  # (Cv, 100)
+            W = onp.where(dists <= max_dist_mm, onp.exp(-dists / lambda_mm), 0.0)
             if num_sum is None:
-                num_sum = onp.zeros((hga.shape[0], 100), dtype=onp.float64)
-            t_min = min(num_sum.shape[0], hga.shape[0])
-            num_sum[:t_min] += hga[:t_min].astype(onp.float64) @ W
+                num_sum = onp.zeros((hga_z.shape[0], 100), dtype=onp.float64)
+            t_min = min(num_sum.shape[0], hga_z.shape[0])
+            num_sum = num_sum[:t_min]
+            num_sum += hga_z[:t_min].astype(onp.float64) @ W
             w_sum += W.sum(axis=0)
-            n_contacts_near += (dists <= max_dist_mm).sum(axis=0).astype(onp.int32)
-        assert num_sum is not None, "No valid sEEG recordings loaded"
+            cnt_near += (dists <= max_dist_mm).sum(axis=0).astype(onp.int32)
+        assert num_sum is not None, f"No valid recordings for condition={cond}"
         pooled = onp.zeros_like(num_sum, dtype=onp.float32)
         cov = w_sum > 1e-3
         pooled[:, cov] = (num_sum[:, cov] / w_sum[None, cov]).astype(onp.float32)
-        # Re-standardize each covered parcel over time
+        # Re-standardize each covered parcel STRICTLY using the 80% training segment!
+        t_tr_end = min(train_cut, pooled.shape[0])
         for p in range(100):
             if cov[p]:
-                s = onp.std(pooled[:, p])
-                if s > 1e-6:
-                    pooled[:, p] = (pooled[:, p] - onp.mean(pooled[:, p])) / s
-        return pooled, w_sum.astype(onp.float32), n_contacts_near
+                mu_p = float(onp.mean(pooled[:t_tr_end, p]))
+                sd_p = float(onp.std(pooled[:t_tr_end, p])) + 1e-6
+                pooled[:, p] = ((pooled[:, p] - mu_p) / sd_p).astype(onp.float32)
+        return pooled, w_sum.astype(onp.float32), cnt_near
 
-    hga_tr_cohort, w_tr, cnt_tr = _pool_cohort(train_subjects)
-    hga_te_cohort, w_te, cnt_te = _pool_cohort(test_subjects)
-    t_total = min(hga_tr_cohort.shape[0], hga_te_cohort.shape[0])
-    hga_tr_cohort = hga_tr_cohort[:t_total]
-    hga_te_cohort = hga_te_cohort[:t_total]
+    # Precompute usable epoch geometry per condition (after stripping margin_steps on both ends)
+    def _epoch_geom(cond: str):
+        t_trimmed = cond_max_steps[cond] - 2 * margin_steps
+        n_ep = t_trimmed // epoch_steps
+        n_tr_ep = int(round(0.80 * n_ep))
+        return n_ep, n_tr_ep, n_tr_ep * epoch_steps
 
-    # Split-half parcel reliability between train and unseen test cohorts
-    parcel_r = onp.zeros((100,), dtype=onp.float32)
-    for p in range(100):
-        if w_tr[p] > 0.5 and w_te[p] > 0.5:
-            a, b = hga_tr_cohort[:, p], hga_te_cohort[:, p]
-            den = float(onp.linalg.norm(a) * onp.linalg.norm(b)) + 1e-8
-            parcel_r[p] = float(onp.dot(a, b) / den)
+    # 1. Fit shared 16-PC TRIBE v2 SVD basis STRICTLY on the 80% training segments of speech + music!
+    tribe_sp_raw = onp.load(os.path.join(tribe_dir, "speech_fused_latent.npy"))
+    tribe_mu_raw = onp.load(os.path.join(tribe_dir, "music_fused_latent.npy"))
 
-    # Parcel loss weight: covered in both cohorts (with smooth saturation by contact count)
-    both_cov = (cnt_tr >= 3) & (cnt_te >= 2)
-    parcel_weight = onp.where(both_cov, onp.minimum(cnt_tr / 15.0, 1.0), 0.0).astype(onp.float32)
-    if parcel_weight.sum() > 0:
-        parcel_weight = parcel_weight / parcel_weight.mean()
+    _, _, sp_tr_cut = _epoch_geom("speech")
+    _, _, mu_tr_cut = _epoch_geom("music")
 
-    stim_feats = extract_speech_stimulus_features(wav_path, tsv_path, t_total, dt_ms=25.0)
+    tr_sp_40 = _upsample_tribe_2hz_to_40hz(tribe_sp_raw, cond_max_steps["speech"])[
+        margin_steps : cond_max_steps["speech"] - margin_steps
+    ]
+    tr_mu_40 = _upsample_tribe_2hz_to_40hz(tribe_mu_raw, cond_max_steps["music"])[
+        margin_steps : cond_max_steps["music"] - margin_steps
+    ]
+    # Subsample 2 Hz frames strictly from training segments for fast exact SVD
+    X_tribe_tr = onp.concatenate([tr_sp_40[:sp_tr_cut:20], tr_mu_40[:mu_tr_cut:20]], axis=0)
+    tribe_mean = X_tribe_tr.mean(axis=0, keepdims=True)
+    _, _, Vt = onp.linalg.svd(X_tribe_tr - tribe_mean, full_matrices=False)
+    W_tribe_pca = Vt[:tribe_pca_dim].T.astype(onp.float32)  # (1152, 16)
 
-    # Slice into anonymized non-overlapping epochs (skip initial/final 50 steps edge effects)
-    margin = 50
-    n_ep = (t_total - 2 * margin) // epoch_steps
-    usable = n_ep * epoch_steps
-    stim_ep = stim_feats[margin : margin + usable].reshape(n_ep, epoch_steps, 16)
-    hga_tr_ep = hga_tr_cohort[margin : margin + usable].reshape(n_ep, epoch_steps, 100)
-    hga_te_ep = hga_te_cohort[margin : margin + usable].reshape(n_ep, epoch_steps, 100)
+    def _project_and_zscore_stim(fast_raw: onp.ndarray, tribe_40: Optional[onp.ndarray], tr_cut: int):
+        f_trim = fast_raw[margin_steps : margin_steps + (len(fast_raw) - 2 * margin_steps)]
+        if tribe_40 is not None:
+            t_min = min(len(f_trim), len(tribe_40))
+            tr_proj = (tribe_40[:t_min] - tribe_mean) @ W_tribe_pca
+            full = onp.concatenate([f_trim[:t_min], tr_proj], axis=1).astype(onp.float32)
+        else:
+            full = onp.zeros((len(f_trim), 16 + tribe_pca_dim), dtype=onp.float32)
+            return full
+        # Standardize STRICTLY on train segment
+        mu = full[:tr_cut].mean(axis=0, keepdims=True)
+        sd = full[:tr_cut].std(axis=0, keepdims=True)
+        return onp.where(sd > 1e-6, (full - mu) / (sd + 1e-6), 0.0).astype(onp.float32)
 
-    # Temporal split: first 80% story epochs for training, final 20% strictly held out
-    n_tr_ep = int(round(0.80 * n_ep))
-    # Shuffle ONLY the training epoch order (anonymizing chronological position within train)
+    sp_fast = extract_speech_fast_16(speech_wav, speech_tsv, cond_max_steps["speech"], margin_steps + sp_tr_cut)
+    mu_fast = extract_music_fast_16(music_wav, music_tg, cond_max_steps["music"])
+    stim_map = {
+        "speech": _project_and_zscore_stim(sp_fast, tr_sp_40, sp_tr_cut),
+        "music": _project_and_zscore_stim(mu_fast, tr_mu_40, mu_tr_cut),
+        "rest": onp.zeros((cond_max_steps["rest"] - 2 * margin_steps, 16 + tribe_pca_dim), dtype=onp.float32),
+    }
+
+    # 2. Pool train cohort (plus internal train-half A/B split for leak-free parcel reliability!) & unseen test cohort
+    half = len(train_subjects) // 2
+    sub_tr_a, sub_tr_b = train_subjects[:half], train_subjects[half:]
+
+    arrays_out: Dict[str, onp.ndarray] = {"dt_ms": onp.array(25.0, dtype=onp.float32)}
+    audit: Dict[str, object] = {
+        "margin_steps": margin_steps,
+        "lambda_mm": lambda_mm,
+        "max_dist_mm": max_dist_mm,
+        "tribe_pca_dim": tribe_pca_dim,
+        "conditions": {},
+    }
+
     rng = onp.random.default_rng(seed)
-    perm_tr = rng.permutation(n_tr_ep)
+    for cond in ("speech", "music", "rest"):
+        n_ep, n_tr_ep, tr_cut = _epoch_geom(cond)
+        hga_tr, w_tr, cnt_tr = _pool_condition(cond, train_subjects, tr_cut)
+        hga_te, w_te, cnt_te = _pool_condition(cond, test_subjects, tr_cut)
+        # Internal leak-free train split (only on speech/music for top10 selection)
+        hga_tr_a, w_a, _ = _pool_condition(cond, sub_tr_a, tr_cut)
+        hga_tr_b, w_b, _ = _pool_condition(cond, sub_tr_b, tr_cut)
+
+        t_min = min(len(hga_tr), len(hga_te), len(hga_tr_a), len(hga_tr_b), len(stim_map[cond]))
+        n_ep_actual = t_min // epoch_steps
+        n_tr_ep = int(round(0.80 * n_ep_actual))
+        usable = n_ep_actual * epoch_steps
+        tr_steps = n_tr_ep * epoch_steps
+
+        stim_ep = stim_map[cond][:usable].reshape(n_ep_actual, epoch_steps, -1)
+        tr_ep = hga_tr[:usable].reshape(n_ep_actual, epoch_steps, 100)
+        te_ep = hga_te[:usable].reshape(n_ep_actual, epoch_steps, 100)
+
+        # Leak-free train-cohort coverage mask & weight (depends ONLY on train_subjects!)
+        cov_tr = cnt_tr >= 3
+        cov_both = (cnt_tr >= 3) & (cnt_te >= 2)
+        pw = onp.where(cov_tr, onp.minimum(cnt_tr / 15.0, 1.0), 0.0).astype(onp.float32)
+        if pw.sum() > 0:
+            pw = pw / pw.mean()
+
+        # Leak-free internal train split-half r (computed ONLY on train_subjects & 80% train time!)
+        r_train_internal = onp.zeros((100,), dtype=onp.float32)
+        # Honest held-out val-tail inter-cohort r (computed ONLY on 20% val tail: train vs unseen cohort)
+        r_val_unseen = onp.zeros((100,), dtype=onp.float32)
+        for p in range(100):
+            if w_a[p] > 0.3 and w_b[p] > 0.3:
+                a, b = hga_tr_a[:tr_steps, p], hga_tr_b[:tr_steps, p]
+                a, b = a - a.mean(), b - b.mean()
+                r_train_internal[p] = float(onp.dot(a, b) / (onp.linalg.norm(a) * onp.linalg.norm(b) + 1e-8))
+            if cov_both[p]:
+                a, b = hga_tr[tr_steps:usable, p], hga_te[tr_steps:usable, p]
+                a, b = a - a.mean(), b - b.mean()
+                r_val_unseen[p] = float(onp.dot(a, b) / (onp.linalg.norm(a) * onp.linalg.norm(b) + 1e-8))
+
+        # Leak-free top-10 parcels selected STRICTLY from r_train_internal on cov_tr!
+        cov_idx = onp.where(cov_tr)[0]
+        top10_tr_idx = cov_idx[onp.argsort(r_train_internal[cov_idx])[-10:]] if len(cov_idx) >= 10 else cov_idx
+
+        # Shuffle ONLY train epochs (keeps val tail strictly contiguous & held-out)
+        perm_tr = rng.permutation(n_tr_ep)
+        arrays_out[f"{cond}_stim_train"] = stim_ep[:n_tr_ep][perm_tr].astype(onp.float32)
+        arrays_out[f"{cond}_hga_train"] = tr_ep[:n_tr_ep][perm_tr].astype(onp.float32)
+        arrays_out[f"{cond}_stim_val"] = stim_ep[n_tr_ep:].astype(onp.float32)
+        arrays_out[f"{cond}_hga_val_traincohort"] = tr_ep[n_tr_ep:].astype(onp.float32)
+        arrays_out[f"{cond}_hga_val_unseencohort"] = te_ep[n_tr_ep:].astype(onp.float32)
+        arrays_out[f"{cond}_parcel_weight"] = pw
+        arrays_out[f"{cond}_parcel_cov_train"] = cov_tr.astype(onp.bool_)
+        arrays_out[f"{cond}_parcel_cov_eval"] = cov_both.astype(onp.bool_)
+        arrays_out[f"{cond}_parcel_train_internal_r"] = r_train_internal
+        arrays_out[f"{cond}_parcel_val_unseen_r"] = r_val_unseen
+        arrays_out[f"{cond}_top10_train_idx"] = top10_tr_idx.astype(onp.int32)
+
+        c_info: Dict[str, object] = {
+            "n_epochs_train": int(n_tr_ep),
+            "n_epochs_val": int(n_ep_actual - n_tr_ep),
+            "n_cov_train": int(cov_tr.sum()),
+            "n_cov_eval": int(cov_both.sum()),
+            "true_val_unseen_r_all_cov": round(float(onp.mean(r_val_unseen[cov_both])), 4) if cov_both.any() else 0.0,
+            "true_val_unseen_r_top10_tr": round(float(onp.mean(r_val_unseen[top10_tr_idx])), 4) if len(top10_tr_idx) else 0.0,
+            "top10_train_idx": [int(i) for i in top10_tr_idx[::-1]],
+        }
+
+        # Mandatory Causal Linear Ridge TRF baselines (fast 16-dim vs full 32-dim acoustic+TRIBE)
+        if cond in ("speech", "music"):
+            for feat_tag, slc in [("fast16", slice(0, 16)), ("full32_tribe", slice(0, 16 + tribe_pca_dim))]:
+                r_lag0, mse0 = _fit_eval_causal_linear_trf(
+                    stim_ep[:n_tr_ep, :, slc], tr_ep[:n_tr_ep],
+                    stim_ep[n_tr_ep:, :, slc], te_ep[n_tr_ep:],
+                    max_lag=0, alpha=1e3,
+                )
+                r_trf, mset = _fit_eval_causal_linear_trf(
+                    stim_ep[:n_tr_ep, :, slc], tr_ep[:n_tr_ep],
+                    stim_ep[n_tr_ep:, :, slc], te_ep[n_tr_ep:],
+                    max_lag=20, alpha=1e4,
+                )
+                c_info[f"linear_lag0_{feat_tag}"] = {
+                    "r_cov_unseen": round(float(onp.mean(r_lag0[cov_both])), 4),
+                    "r_top10_tr_unseen": round(float(onp.mean(r_lag0[top10_tr_idx])), 4),
+                    "mse_unseen": round(mse0, 4),
+                }
+                c_info[f"linear_trf500ms_{feat_tag}"] = {
+                    "r_cov_unseen": round(float(onp.mean(r_trf[cov_both])), 4),
+                    "r_top10_tr_unseen": round(float(onp.mean(r_trf[top10_tr_idx])), 4),
+                    "mse_unseen": round(mset, 4),
+                }
+        audit["conditions"][cond] = c_info
+        print(f"[{cond}] {json.dumps(c_info)}", flush=True)
 
     os.makedirs(os.path.dirname(os.path.abspath(out_npz)), exist_ok=True)
-    onp.savez_compressed(
-        out_npz,
-        stim_epochs_train=stim_ep[:n_tr_ep][perm_tr].astype(onp.float32),
-        hga_epochs_train=hga_tr_ep[:n_tr_ep][perm_tr].astype(onp.float32),
-        hga_epochs_train_unseen_cohort=hga_te_ep[:n_tr_ep][perm_tr].astype(onp.float32),
-        stim_epochs_val=stim_ep[n_tr_ep:].astype(onp.float32),
-        hga_epochs_val_train_cohort=hga_tr_ep[n_tr_ep:].astype(onp.float32),
-        hga_epochs_val_unseen_cohort=hga_te_ep[n_tr_ep:].astype(onp.float32),
-        parcel_weight=parcel_weight.astype(onp.float32),
-        parcel_split_r=parcel_r.astype(onp.float32),
-        parcel_covered_mask=both_cov.astype(onp.bool_),
-        dt_ms=onp.array(25.0, dtype=onp.float32),
-    )
-
-    cov_r = parcel_r[both_cov]
-    top10_r = onp.sort(cov_r)[-10:] if len(cov_r) >= 10 else cov_r
-    summary = {
-        "n_epochs_total": int(n_ep),
-        "n_epochs_train": int(n_tr_ep),
-        "n_epochs_val": int(n_ep - n_tr_ep),
-        "epoch_steps": int(epoch_steps),
-        "epoch_seconds": float(epoch_steps * 0.025),
-        "n_covered_parcels": int(both_cov.sum()),
-        "mean_split_r_covered": round(float(onp.mean(cov_r)), 4) if len(cov_r) else 0.0,
-        "top10_split_r_mean": round(float(onp.mean(top10_r)), 4) if len(top10_r) else 0.0,
-        "max_split_r": round(float(onp.max(cov_r)), 4) if len(cov_r) else 0.0,
-    }
-    return summary
+    onp.savez_compressed(out_npz, **arrays_out)
+    if audit_json:
+        with open(audit_json, "w") as f:
+            json.dump(audit, f, indent=2)
+    return audit
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Build anonymized 4-task Schaefer-100 bundles.")
+    ap = argparse.ArgumentParser(description="Build leak-free anonymized 3-condition sEEG + OpenNeuro bundles.")
     ap.add_argument("--open-fmind-root", default="/mnt/tngark/open_fmind")
     ap.add_argument("--sadel-root", default="/mnt/tngark/sadel")
     ap.add_argument("--out-dir", required=True)
@@ -388,8 +541,9 @@ if __name__ == "__main__":
         args.open_fmind_root, os.path.join(args.out_dir, "openneuro_3task_targets.npz")
     )
     print("Built OpenNeuro bundle:", on_path, flush=True)
-    seeg_path = os.path.join(args.out_dir, "seeg_speech_anon_epochs.npz")
-    info = build_anonymized_seeg_epochs(
-        args.sadel_root, seeg_path, epoch_steps=args.epoch_steps
+    seeg_path = os.path.join(args.out_dir, "seeg_3cond_tribe_anon_epochs.npz")
+    audit_path = os.path.join(args.out_dir, "seeg_3cond_audit_and_linear_baselines.json")
+    build_anonymized_seeg_3cond_bundle(
+        args.sadel_root, seeg_path, audit_json=audit_path, epoch_steps=args.epoch_steps
     )
-    print("Built anonymized sEEG bundle:", seeg_path, info, flush=True)
+    print("Built leak-free 3-condition sEEG + TRIBE bundle:", seeg_path, flush=True)

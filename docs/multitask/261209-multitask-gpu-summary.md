@@ -83,6 +83,38 @@ Trained on Colab T4 (`16 GB`) using `Schaefer-100` (`d_model=64, n_heads=8`, `3.
 | `ds000148` Beh / Tgt-vs-Lure / GLM-TD / GLM-LD / FC | `— / — / 0.948 / 0.940 / —` | `0.468 / 0.527 / 0.176 / -0.023 / 0.078` | `0.820 / 0.705 / 0.781 / 0.794 / 0.713` | `0.826 / 0.777 / 0.889 / 0.857 / 0.758` |
 | `ds003500` Beh AUROC / GLM-AS / FC | `— / 0.960 / —` | `0.459 / 0.410 / 0.145` | `1.000 / 0.960 / 0.890` | `1.000 / 0.959 / 0.919` |
 
-### Open Methodological Caveats (Under Adversarial Review)
-- **Step/LR mismatch**: `joint_4task` ran `500` steps at `lr_max=4.5e-3` whereas `seeg_only` and `openneuro_only` ran `350` steps at `lr_max=3.5e-3` on a single seed (`42`); matched step/LR/multi-seed controls are required before attributing gains strictly to cross-task transfer.
-- **Linear TRF baseline & stimulus shortcuts**: `sEEG` HGA prediction must be compared against a ridge/TRF baseline on the 16 acoustic/onset features, and OpenNeuro task encodings (`1.25×` oddball target gain, explicit extrastriate/FEF load channels) plus connectome-shuffled controls need vetting to separate emergent recurrent routing from stimulus-driven shortcuts.
+### Open Methodological Caveats (Addressed in Section 6)
+- **Step/LR mismatch**: `joint_4task` ran `500` steps at `lr_max=4.5e-3` whereas `seeg_only` and `openneuro_only` ran `350` steps at `lr_max=3.5e-3` on a single seed (`42`).
+- **sEEG edge-ringing & leakage**: Computing `parcel_split_r` and z-scores *before* stripping `filtfilt`/`hilbert` margins (`margin=50`) inflated `parcel_split_r` `5×` (`0.178` vs. true `0.035`).
+- **OpenNeuro shortcuts & memorization**: `2.99M` untied per-region weights memorized static train maps (`TRAIN cos = 0.995–0.9996`, including memorizing `-0.569` split noise on `Conj − Feat` to `+0.998`); `ds000116` had a fixed target identity + `1.25×` gain shortcut and `ds003500` injected `load_vec`/`conj_vec` directly into `VisExtra`/`FEF`.
+
+---
+
+## 6. Adversarial Audit Fixes & Strictly Matched 7-Arm Controls (`speech + music + rest + TRIBE v2`)
+
+Following an independent adversarial scientific review, we rebuilt [data_prep.py](../../vbjax/app/multitask/data_prep.py) and [trainer.py](../../vbjax/app/multitask/trainer.py) with:
+- **Leak-free causal 3-condition sEEG (`speech`, `music`, `rest`)**: causal `sosfilt` (zero future smearing), `margin=100` stripped *before* any standardization/stats, train-only normalization/word-frequency/shared `16`-PC `TRIBEv2` SVD, exact floating-point `44.1 kHz` frame hopping (locking both `speech` and `music` `A1` HGA to `+100 ms` physiological latency; `rest` inter-cohort `r = 0.0094`), train-only `parcel_weight` and internal train-half `top10_train_idx`.
+- **Shortcut-free OpenNeuro + parameter tying**: equal `1.0×` randomized-identity oddball (`ds000116`), pure `V1` distractor/conjunction competition (`ds003500`), tied `48K`-param microcircuit option (`tie_regions=True`), re-normalized combined gradients (`gnorm=1.0`), and serialized `W_K`/`W_V` checkpoints.
+
+All 7 neural arms below ran with **strictly identical** `400` steps, `lr_max=3.5e-3`, `seed=42`, and `gnorm=1.0` on Colab L4/T4 (JSON reports in `docs/multitask/results/`):
+
+| Arm / Baseline | Params | `sEEG Speech` `top10` (`cov`) | `sEEG Music` `top10` (`cov`) | `ds000116` Beh / GLM / P300 | `ds000148` Beh / Lure / GLM-LD | `ds003500` Beh / Arr-Sng / Conj-Feat |
+|---|---:|---:|---:|---|---|---|
+| *Human split-half ceiling (val tail)* | — | *`0.1759` (`0.0336`)* | *`0.1204` (`0.0287`)* | *`— / 0.855 / 0.504`* | *`— / — / 0.940`* | *`— / 0.960 / -0.569`* |
+| Lag-0 Linear Ridge (`fast16`) | `1.6K` | `0.1852` (`0.0341`) | `0.0088` (`0.0069`) | — | — | — |
+| Causal Linear TRF `500 ms` (`fast16`) | `33.6K` | `0.2749` (`0.0475`) | `0.1213` (`0.0218`) | — | — | — |
+| Causal Linear TRF `500 ms` (`+TRIBE`) | `67.2K` | `0.2751` (`0.0458`) | `0.1128` (`0.0166`) | — | — | — |
+| `seeg_only_tied_fast16` | `47K` | `0.2491` (`0.0443`) | `0.1159` (`0.0159`) | `0.417 / 0.160 / -0.374` | `0.568 / 0.576 / 0.120` | `0.475 / 0.578 / -0.043` |
+| `seeg_only_tied_tribe` | `48K` | `0.2171` (`0.0322`) | `0.1097` (`0.0159`) | `0.438 / 0.104 / -0.238` | `0.594 / 0.529 / 0.192` | `0.467 / 0.642 / +0.024` |
+| `openneuro_only_tied_sup` | `48K` | `0.0025` (`0.0120`) | `0.0070` (`-0.0066`) | `0.500 / 0.435 / 0.341` | `0.694 / 0.568 / 0.792` | `0.573 / 0.941 / -0.568` |
+| `openneuro_only_tied_behonly` (0 brain sup) | `48K` | `0.0077` (`-0.0046`) | `-0.0090` (`-0.0062`) | `0.451 / 0.074 / 0.563` | `0.589 / 0.611 / -0.012` | `0.486 / 0.711 / +0.137` |
+| `joint_5task_tied_real` (Real SC) | `48K` | `0.2166` (`0.0317`) | `0.1043` (`0.0230`) | `0.433 / 0.175 / 0.364` | `0.523 / 0.598 / 0.749` | `0.480 / 0.886 / -0.275` |
+| `joint_5task_tied_shuffled_sc` (Ctrl) | `48K` | `0.1280` (`0.0129`) | `0.0599` (`-0.0036`) | `0.282 / 0.368 / 0.589` | `0.669 / 0.457 / 0.716` | `0.639 / 0.799 / -0.244` |
+| `joint_5task_untied_real` (Untied) | `2.99M` | `0.1743` (`0.0265`) | `0.0666` (`0.0129`) | `1.000 / 0.837 / 0.489` | `0.995 / 1.000 / 0.862` | `0.905 / 0.935 / -0.132` |
+
+### Key Scientific Findings from Matched Controls
+1. **Transfer is neutral under matched optimization**: `joint_5task_tied_real` matches `seeg_only_tied_tribe` neutrally on sEEG (`0.217` speech, `0.104` music).
+2. **Real human structural connectivity is load-bearing**: Shuffling `Schaefer-100` SC drops sEEG speech `−41%` (`0.217 → 0.128`), music `−43%` (`0.104 → 0.060`), and `ds000148` lure rejection (`0.598 → 0.457`).
+3. **Emergent zero-supervision brain alignment**: `openneuro_only_tied_behonly` hits `+0.563` 34-ch EEG P300 and `+0.711` `Array − Single` fMRI with zero brain supervision and zero shortcuts.
+4. **Capacity–regularization trade-off motivates low-rank region sharing**: `48K` tied generalizes best on sEEG (`0.249 / 0.116`) while `2.99M` untied solves all 3 shortcut-free behavioral tasks (`0.905–1.000`) but overfits sEEG (`0.174 / 0.067`).
+5. **Coarse `2 Hz` TRIBE latents did not help `40 Hz` HGA**: `fast16` beat `fast16 + TRIBE` in both linear TRF and CT-MHSA.

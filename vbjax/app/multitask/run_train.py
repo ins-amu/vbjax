@@ -1,4 +1,4 @@
-"""CLI entrypoint for unified 4-task GPU training (OpenNeuro + anonymized sEEG epochs)."""
+"""CLI entrypoint for unified multi-task GPU training (OpenNeuro + 3-condition sEEG)."""
 
 from __future__ import annotations
 
@@ -22,12 +22,12 @@ DEFAULT_SCHAEFER_NPZ = os.path.join(
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Run unified 4-task CT-MHSA training.")
+    ap = argparse.ArgumentParser(description="Run unified multi-task CT-MHSA training.")
     ap.add_argument("--openneuro-npz", required=True)
     ap.add_argument("--seeg-npz", required=True)
     ap.add_argument("--schaefer-npz", default=DEFAULT_SCHAEFER_NPZ)
     ap.add_argument("--out-dir", required=True)
-    ap.add_argument("--run-name", default="joint_4task_d64_h8")
+    ap.add_argument("--run-name", default="joint_5task_tied")
     ap.add_argument("--d-model", type=int, default=64)
     ap.add_argument("--n-heads", type=int, default=8)
     ap.add_argument("--n-steps", type=int, default=400)
@@ -38,7 +38,13 @@ def main():
     ap.add_argument("--w-116", type=float, default=1.0)
     ap.add_argument("--w-148", type=float, default=1.0)
     ap.add_argument("--w-3500", type=float, default=1.0)
-    ap.add_argument("--w-seeg", type=float, default=1.0)
+    ap.add_argument("--w-seeg-speech", type=float, default=1.0)
+    ap.add_argument("--w-seeg-music", type=float, default=1.0)
+    ap.add_argument("--untied-regions", action="store_true")
+    ap.add_argument("--connectome-mode", default="real", choices=["real", "zero", "shuffled"])
+    ap.add_argument("--precision-mode", default="dual", choices=["dual", "none"])
+    ap.add_argument("--behavior-only-openneuro", action="store_true")
+    ap.add_argument("--no-tribe", action="store_true")
     ap.add_argument("--no-balanced-grad", action="store_true")
     ap.add_argument("--precision", default="tensorfloat32")
     ap.add_argument("--seed", type=int, default=42)
@@ -65,25 +71,34 @@ def main():
         w_116=args.w_116,
         w_148=args.w_148,
         w_3500=args.w_3500,
-        w_seeg=args.w_seeg,
+        w_seeg_speech=args.w_seeg_speech,
+        w_seeg_music=args.w_seeg_music,
+        tie_regions=not args.untied_regions,
+        connectome_mode=args.connectome_mode,
+        precision_mode=args.precision_mode,
+        supervise_openneuro_brain=not args.behavior_only_openneuro,
+        use_tribe_features=not args.no_tribe,
+        include_seeg_music=args.w_seeg_music > 0.0,
         balanced_grad=not args.no_balanced_grad,
         matmul_precision=args.precision,
         seed=args.seed,
     )
 
-    params, report = train_multitask(cfg, anatomy, open_d, seeg_d, verbose=True)
+    params, static, report = train_multitask(cfg, anatomy, open_d, seeg_d, verbose=True)
     os.makedirs(args.out_dir, exist_ok=True)
     ckpt_path = os.path.join(args.out_dir, f"{args.run_name}_ckpt.npz")
     rep_path = os.path.join(args.out_dir, f"{args.run_name}_report.json")
-    save_multitask_checkpoint(ckpt_path, params, cfg, report)
+    save_multitask_checkpoint(ckpt_path, params, cfg, report, static=static)
     with open(rep_path, "w") as f:
         json.dump(report, f, indent=2)
 
-    print(f"\n=== {args.run_name} FINAL HELD-OUT EVAL ({report['wall_s']}s, {report['step_median_ms']} ms/step, VRAM={report['peak_vram_mb']} MB) ===", flush=True)
+    print(
+        f"\n=== {args.run_name} (params={report['param_counts']['total']:,}, "
+        f"{report['wall_s']}s, {report['step_median_ms']} ms/step, VRAM={report['peak_vram_mb']} MB) ===",
+        flush=True,
+    )
     for k, v in report["final_eval"].items():
         print(f"  {k:18s}: {v}", flush=True)
-    print(f"Saved checkpoint -> {ckpt_path}", flush=True)
-    print(f"Saved report     -> {rep_path}", flush=True)
 
 
 if __name__ == "__main__":

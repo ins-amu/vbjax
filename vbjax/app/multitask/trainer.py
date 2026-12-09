@@ -1,13 +1,19 @@
-"""Unified 4-task GPU trainer for vbjax.multitask_ct_mhsa on Schaefer-100.
+"""Unified multi-task GPU trainer for vbjax.multitask_ct_mhsa on Schaefer-100.
 
 Trains ONE shared-weight `MultiTaskCTMHSA` whole-brain circuit jointly across:
   1. OpenNeuro ds000116 (Visual Oddball: Behavior + fMRI GLM + 34-ch EEG P300 + FC)
+     - Shortcut-free: equal 1.0x target/standard gain and randomized identity per sequence.
   2. OpenNeuro ds000148 (Figural 2-Back w/ 1-Back Lures: Behavior + fMRI GLM + FC)
   3. OpenNeuro ds003500 (Visual Search: Behavior + fMRI GLM + FC)
-  4. Anonymized sEEG Speech HGA epochs (40 Hz / dt=25 ms intracranial HGA across Schaefer-100)
+     - Shortcut-free: all array/conjunction distractor competition enters V1 only.
+  4. Anonymized 3-condition sEEG HGA (`speech`, `music`, `rest`) at 40 Hz (`dt = 25 ms`)
+     with 32-dim multi-timescale audio features (16 fast cochlear/onset/timing + 16 TRIBE v2).
 
-Uses per-task normalized gradient balancing (`g_k / ||g_k||`), `tensorfloat32` matmuls
-with `float32` synaptic state carry `M`, and 2-level nested checkpointing for long sEEG epochs.
+Supports:
+- Shared-microcircuit parameter tying (`tie_regions=True` -> ~56K core params vs ~2.99M untied)
+- Supervised vs. behavior-only (`supervise_openneuro_brain=False`) emergent neural alignment
+- Connectome controls (`connectome_mode="real" | "zero" | "shuffled"`)
+- Self-contained checkpoint serialization (including frozen `static.W_K` and `static.W_V`)
 """
 
 from __future__ import annotations
@@ -33,7 +39,7 @@ from vbjax.multitask_ct_mhsa import (
 
 
 class MultiTaskTrainerConfig(NamedTuple):
-    # Core architecture (Test 4 validated defaults)
+    # Core architecture
     d_model: int = 64
     n_heads: int = 8
     d_k: int = 16
@@ -44,11 +50,17 @@ class MultiTaskTrainerConfig(NamedTuple):
     use_error_port: bool = True
     precision_mode: str = "dual"
     shared_kv_basis: bool = True
+    tie_regions: bool = True
+    connectome_mode: str = "real"  # "real" | "zero" | "shuffled"
+    # Supervision & task switches
+    supervise_openneuro_brain: bool = True
+    use_tribe_features: bool = True
+    include_seeg_music: bool = True
     # Optimization
-    n_steps: int = 400
+    n_steps: int = 500
     lr_max: float = 3.5e-3
     lr_min: float = 3.5e-4
-    warmup_steps: int = 20
+    warmup_steps: int = 25
     weight_decay: float = 1e-4
     clip_norm: float = 1.5
     matmul_precision: str = "tensorfloat32"
@@ -58,7 +70,8 @@ class MultiTaskTrainerConfig(NamedTuple):
     w_116: float = 1.0
     w_148: float = 1.0
     w_3500: float = 1.0
-    w_seeg: float = 1.0
+    w_seeg_speech: float = 1.0
+    w_seeg_music: float = 1.0
     batch_openneuro: int = 12
     batch_seeg: int = 8
     seeg_checkpoint_block: int = 20
@@ -67,7 +80,7 @@ class MultiTaskTrainerConfig(NamedTuple):
 
 
 class SeegMonitorParams(NamedTuple):
-    W_speech_in: jax.Array   # (16, d_model) acoustic/onset/surprisal projection into A1
+    W_audio_in: jax.Array    # (F_audio, d_model) shared across speech & music into A1
     seeg_scale: jax.Array    # (N,) per-parcel HGA gain
     seeg_bias: jax.Array     # (N,) per-parcel HGA offset
     seeg_y_mix: jax.Array    # () scalar mixing weight on y[..., 0]
@@ -82,7 +95,6 @@ class UnifiedParams(NamedTuple):
 V1_NODES = (2, 53, 0, 50)
 A1_NODES = (9, 60)
 AUDITORY_TEMPORAL_NODES = (9, 60, 40, 41, 49, 82, 97, 98)
-FEF_NODES = (19, 69)
 PFC_NODES = (31, 32, 80, 81)
 M1_NODES = (7, 8, 56, 57)
 
@@ -91,7 +103,7 @@ T_SEQ_OPEN = T_CUE + N_TRIALS * T_TRIAL  # 84 steps
 
 
 def load_schaefer100_anatomy(schaefer_npz: str) -> Dict[str, Any]:
-    """Load Schaefer-100 HCP connectome, Yeo-17 hierarchy levels, and parcel masks."""
+    """Load Schaefer-100 HCP connectome, Yeo-17 hierarchy levels, and parcel centroids."""
     d = onp.load(schaefer_npz, allow_pickle=False)
     sc_raw = d["sc_raw"].astype(onp.float32)
     lengths = d["lengths"].astype(onp.float32)
@@ -100,22 +112,43 @@ def load_schaefer100_anatomy(schaefer_npz: str) -> Dict[str, Any]:
     c_anat = normalize_connectome(sc_raw, log_transform=True)
 
     h_lvl = onp.full((100,), 0.55, dtype=onp.float32)
-    vis_extra = []
     for i, lab in enumerate(labels):
         if any(k in lab for k in ("VisCent", "VisPeri", "SomMotA", "SomMotB")):
             h_lvl[i] = 0.05
         elif any(k in lab for k in ("ContA", "ContB", "ContC", "Default", "Limbic", "TempPar")):
             h_lvl[i] = 0.95
-        if "VisCent_ExStr" in lab or "VisPeri_ExStr" in lab:
-            vis_extra.append(i)
     return {
         "c_anat": c_anat,
         "lengths": jnp.asarray(lengths, dtype=jnp.float32),
         "ras_17": ras_17,
         "labels": labels,
         "h_lvl": jnp.asarray(h_lvl, dtype=jnp.float32),
-        "vis_extra": tuple(vis_extra),
     }
+
+
+def apply_connectome_mode(
+    c_anat: jax.Array, lengths: jax.Array, mode: str, seed: int = 0
+) -> Tuple[jax.Array, jax.Array]:
+    """Return real, zeroed, or symmetric-shuffled connectome for structural control experiments."""
+    if mode == "real":
+        return c_anat, lengths
+    if mode == "zero":
+        return jnp.zeros_like(c_anat), jnp.zeros_like(lengths)
+    if mode == "shuffled":
+        rng = onp.random.default_rng(seed + 999)
+        n = c_anat.shape[0]
+        iu, ju = onp.triu_indices(n, k=1)
+        c_np = onp.asarray(c_anat, dtype=onp.float32)
+        l_np = onp.asarray(lengths, dtype=onp.float32)
+        perm = rng.permutation(len(iu))
+        c_sh = onp.zeros_like(c_np)
+        l_sh = onp.zeros_like(l_np)
+        c_sh[iu, ju] = c_sh[ju, iu] = c_np[iu, ju][perm]
+        l_sh[iu, ju] = l_sh[ju, iu] = l_np[iu, ju][perm]
+        rho = float(onp.max(onp.abs(onp.linalg.eigvals(c_sh))))
+        c_sh = c_sh / (rho + 1e-8)
+        return jnp.asarray(c_sh, dtype=jnp.float32), jnp.asarray(l_sh, dtype=jnp.float32)
+    raise ValueError(f"Unknown connectome_mode={mode!r}")
 
 
 def build_dipole_eeg_leadfield(ras_17: onp.ndarray, eeg_xyz: onp.ndarray) -> jax.Array:
@@ -158,23 +191,55 @@ def make_core_hp(cfg: MultiTaskTrainerConfig, n_regions: int = 100) -> MultiTask
     )
 
 
+def _materialize_core_params(core: MultiTaskParams, n_regions: int) -> MultiTaskParams:
+    """Broadcast tied `(1, ...)` microcircuit weights to `(N, ...)` seamlessly during forward."""
+    def _bcast(arr):
+        if arr.ndim >= 2 and arr.shape[0] == 1:
+            return jnp.broadcast_to(arr, (n_regions,) + arr.shape[1:])
+        return arr
+
+    return core._replace(
+        W_Q=_bcast(core.W_Q),
+        W_Y=_bcast(core.W_Y),
+        W_E=_bcast(core.W_E),
+        W_gate_ret=_bcast(core.W_gate_ret),
+        b_gate_ret=_bcast(core.b_gate_ret),
+        W_gate_err=_bcast(core.W_gate_err),
+        b_gate_err=_bcast(core.b_gate_err),
+        W_loc=_bcast(core.W_loc),
+    )
+
+
 def init_unified_params(
     cfg: MultiTaskTrainerConfig,
     key: jax.Array,
     c_anat: jax.Array,
     lengths: jax.Array,
     h_lvl: jax.Array,
-    n_speech_feats: int = 16,
+    n_audio_feats: int = 32,
 ) -> Tuple[UnifiedParams, MultiTaskStatic, MultiTaskCTMHSAHyperparameters, int]:
     n_regions = int(c_anat.shape[0])
+    c_use, l_use = apply_connectome_mode(c_anat, lengths, cfg.connectome_mode, seed=cfg.seed)
     hp = make_core_hp(cfg, n_regions=n_regions)
-    k_core, k_sp = jax.random.split(key)
+    k_core, k_aud = jax.random.split(key)
     core_p, static, max_lag = init_multitask_ct_mhsa(
-        hp, k_core, c_anat, lengths, hierarchy_levels=h_lvl
+        hp, k_core, c_use, l_use, hierarchy_levels=h_lvl
     )
+    if cfg.tie_regions:
+        # True invariant microcircuit: share local weights across all N regions!
+        core_p = core_p._replace(
+            W_Q=core_p.W_Q[:1],
+            W_Y=core_p.W_Y[:1],
+            W_E=core_p.W_E[:1],
+            W_gate_ret=core_p.W_gate_ret[:1],
+            b_gate_ret=core_p.b_gate_ret[:1],
+            W_gate_err=core_p.W_gate_err[:1],
+            b_gate_err=core_p.b_gate_err[:1],
+            W_loc=core_p.W_loc[:1],
+        )
     seeg_p = SeegMonitorParams(
-        W_speech_in=jax.random.normal(k_sp, (n_speech_feats, cfg.d_model))
-        * float(0.6 / onp.sqrt(n_speech_feats)),
+        W_audio_in=jax.random.normal(k_aud, (n_audio_feats, cfg.d_model))
+        * float(0.6 / onp.sqrt(n_audio_feats)),
         seeg_scale=jnp.ones((n_regions,), dtype=jnp.float32) * 3.0,
         seeg_bias=jnp.zeros((n_regions,), dtype=jnp.float32),
         seeg_y_mix=jnp.array(0.25, dtype=jnp.float32),
@@ -182,24 +247,37 @@ def init_unified_params(
     return UnifiedParams(core=core_p, seeg=seeg_p), static, hp, max_lag
 
 
+def count_trainable_params(params: UnifiedParams) -> Dict[str, int]:
+    n_core = int(sum(int(x.size) for x in jax.tree_util.tree_leaves(params.core)))
+    n_seeg = int(sum(int(x.size) for x in jax.tree_util.tree_leaves(params.seeg)))
+    return {"core": n_core, "seeg_monitor": n_seeg, "total": n_core + n_seeg}
+
+
 def _make_task_banks(dm: int):
-    # Channel 0 strictly reserved for M1 motor readout
-    vis = onp.zeros((6, dm), dtype=onp.float32)
-    for i in range(6):
-        vis[i, [1 + 2 * i, 2 + 2 * i]] = 1.6  # channels 1..12
-    load_vec = onp.zeros((dm,), dtype=onp.float32)
-    load_vec[[13, 14]] = 1.2
-    conj_vec = onp.zeros((dm,), dtype=onp.float32)
-    conj_vec[[15, 16]] = 1.2
-    rules = onp.zeros((4, dm), dtype=onp.float32)
-    rules[0, [dm - 8, dm - 7]] = 1.8  # ds000116 Oddball
-    rules[1, [dm - 6, dm - 5]] = 1.8  # ds000148 2-Back
-    rules[2, [dm - 4, dm - 3]] = 1.8  # ds003500 Visual Search
-    rules[3, [dm - 2, dm - 1]] = 1.8  # sEEG Naturalistic Speech
-    return vis, load_vec, conj_vec, rules
+    # Channel 0 strictly reserved for M1 motor readout.
+    # Visual stimuli live on 2 orthogonal feature axes (color ch 1..4 x shape ch 5..8) so
+    # conjunction search has true feature-sharing distractor competition in V1!
+    colors = onp.zeros((4, dm), dtype=onp.float32)
+    shapes = onp.zeros((4, dm), dtype=onp.float32)
+    for i in range(4):
+        colors[i, 1 + i] = 1.35
+        shapes[i, 5 + i] = 1.35
+
+    # 4 canonical visual items (color_i + shape_i) for oddball & 2-back
+    vis = colors + shapes
+
+    # 6 tonic PFC rule vectors (last 12 channels of d_model)
+    rules = onp.zeros((6, dm), dtype=onp.float32)
+    for r in range(6):
+        c0 = max(10, dm - 12 + 2 * r)
+        rules[r, [c0, min(c0 + 1, dm - 1)]] = 1.8
+    # 0: ds000116 Oddball, 1: ds000148 2-Back, 2: ds003500 Search,
+    # 3: sEEG Speech, 4: sEEG Music, 5: sEEG Rest
+    return vis, colors, shapes, rules
 
 
 def sample_ds000116_batch(rng: onp.random.Generator, B: int, dm: int, n_regions: int = 100):
+    """Shortcut-free visual oddball: equal 1.0x gain & randomized standard identity per sequence."""
     vis, _, _, rules = _make_task_banks(dm)
     ext = onp.zeros((T_SEQ_OPEN, B, n_regions, dm), dtype=onp.float32)
     lbl = onp.zeros((B, N_TRIALS), dtype=onp.float32)
@@ -208,18 +286,21 @@ def sample_ds000116_batch(rng: onp.random.Generator, B: int, dm: int, n_regions:
     for b in range(B):
         for p in pfc:
             ext[:, b, p, :] += rules[0][None, :]
+        std_item = int(rng.integers(0, 4))
+        dev_pool = [c for c in range(4) if c != std_item]
         for j in range(N_TRIALS):
             t0 = T_CUE + j * T_TRIAL
             is_tgt = (j >= 2) and (rng.random() < 0.25)
-            item = 1 if is_tgt else 0
+            item = int(rng.choice(dev_pool)) if is_tgt else std_item
             if is_tgt:
                 lbl[b, j] = 1.0
             for vn in v1:
-                ext[t0 : t0 + T_ON, b, vn, :] += vis[item][None, :] * (1.25 if is_tgt else 1.0)
+                ext[t0 : t0 + T_ON, b, vn, :] += vis[item][None, :]
     return jnp.asarray(ext), jnp.asarray(lbl)
 
 
 def sample_ds000148_batch(rng: onp.random.Generator, B: int, dm: int, n_regions: int = 100):
+    """Figural 2-Back with explicit 1-Back lures in V1."""
     vis, _, _, rules = _make_task_banks(dm)
     ext = onp.zeros((T_SEQ_OPEN, B, n_regions, dm), dtype=onp.float32)
     lbl = onp.zeros((B, N_TRIALS), dtype=onp.float32)
@@ -250,29 +331,32 @@ def sample_ds000148_batch(rng: onp.random.Generator, B: int, dm: int, n_regions:
     return jnp.asarray(ext), jnp.asarray(lbl), jnp.asarray(is_lure)
 
 
-def sample_ds003500_batch(
-    rng: onp.random.Generator,
-    B: int,
-    dm: int,
-    vis_extra: Tuple[int, ...],
-    n_regions: int = 100,
-):
-    vis, load_vec, conj_vec, rules = _make_task_banks(dm)
+def sample_ds003500_batch(rng: onp.random.Generator, B: int, dm: int, n_regions: int = 100):
+    """Shortcut-free Feature/Conjunction Visual Search: ALL visual array input enters V1 only!
+
+    - Single: 1 item in V1 (either target or distractor).
+    - Array: target (if present) + 2 distractor items competing inside V1.
+    - Feature distractors differ in BOTH color & shape; Conjunction distractors share either
+      target's color OR target's shape (genuine conjunction binding competition in V1!).
+    """
+    _, colors, shapes, rules = _make_task_banks(dm)
     ext = onp.zeros((T_SEQ_OPEN, B, n_regions, dm), dtype=onp.float32)
     lbl = onp.zeros((B, N_TRIALS), dtype=onp.float32)
     is_arr = onp.zeros((B, N_TRIALS), dtype=onp.float32)
     is_conj = onp.zeros((B, N_TRIALS), dtype=onp.float32)
     v1 = [i for i in V1_NODES if i < n_regions] or [0]
     pfc = [i for i in PFC_NODES if i < n_regions] or [min(2, n_regions - 1)]
-    fef = [i for i in FEF_NODES if i < n_regions] or [min(3, n_regions - 1)]
-    vex = [i for i in vis_extra if i < n_regions] or [min(1, n_regions - 1)]
+
     for b in range(B):
         for p in pfc:
             ext[:, b, p, :] += rules[2][None, :]
-        tgt = int(rng.integers(0, 4))
+        tc, ts = int(rng.integers(0, 4)), int(rng.integers(0, 4))
+        tgt_vec = colors[tc] + shapes[ts]
+        other_c = [c for c in range(4) if c != tc]
+        other_s = [s for s in range(4) if s != ts]
         for vn in v1:
-            ext[2 : T_CUE - 2, b, vn, :] += vis[tgt][None, :]
-        dists = [c for c in range(4) if c != tgt]
+            ext[2 : T_CUE - 2, b, vn, :] += tgt_vec[None, :]
+
         for j in range(N_TRIALS):
             t0 = T_CUE + j * T_TRIAL
             arr = (b + j) % 2 == 1
@@ -280,21 +364,26 @@ def sample_ds003500_batch(
             is_arr[b, j] = 1.0 if arr else 0.0
             is_conj[b, j] = 1.0 if conj else 0.0
             present = (j >= 2) and (rng.random() < 0.50)
+
+            def _make_dist(is_c: bool):
+                if is_c:
+                    if rng.random() < 0.5:
+                        return colors[tc] + shapes[int(rng.choice(other_s))]
+                    return colors[int(rng.choice(other_c))] + shapes[ts]
+                return colors[int(rng.choice(other_c))] + shapes[int(rng.choice(other_s))]
+
             if present:
                 lbl[b, j] = 1.0
-                item = tgt
+                v1_drive = tgt_vec.copy()
+                if arr:
+                    v1_drive = v1_drive + 0.45 * _make_dist(conj) + 0.45 * _make_dist(conj)
             else:
-                item = int(rng.choice(dists))
+                v1_drive = _make_dist(conj)
+                if arr:
+                    v1_drive = v1_drive + 0.45 * _make_dist(conj) + 0.45 * _make_dist(conj)
+
             for vn in v1:
-                ext[t0 : t0 + T_ON, b, vn, :] += vis[item][None, :]
-            if arr:
-                for ex in vex:
-                    ext[t0 : t0 + T_ON + 1, b, ex, :] += load_vec[None, :]
-            if conj:
-                for fn in fef:
-                    ext[t0 : t0 + T_ON + 2, b, fn, :] += conj_vec[None, :]
-                for ex in vex[:4]:
-                    ext[t0 : t0 + T_ON + 1, b, ex, :] += 0.6 * conj_vec[None, :]
+                ext[t0 : t0 + T_ON, b, vn, :] += v1_drive[None, :]
     return jnp.asarray(ext), jnp.asarray(lbl), jnp.asarray(is_arr), jnp.asarray(is_conj)
 
 
@@ -333,28 +422,25 @@ def _adamw_step(params, grads, opt_state, lr, clip_norm=1.5, wd=1e-4):
     bc2 = 1.0 - 0.999 ** step_n
     p_n = jax.tree_util.tree_map(
         lambda pi, mi, vi: pi * (1.0 - lr * wd) - lr * (mi / bc1) / (jnp.sqrt(vi / bc2) + 1e-8),
-        params,
-        m_n,
-        v_n,
+        params, m_n, v_n,
     )
     return p_n, (m_n, v_n, step_n), gnorm
 
 
-def _build_seeg_ext_seq(
+def _build_audio_ext_seq(
     seeg_p: SeegMonitorParams,
     stim_btf: jax.Array,
     n_regions: int,
     a1_idx: jax.Array,
     pfc_idx: jax.Array,
-    speech_rule: jax.Array,
+    cond_rule: jax.Array,
 ) -> jax.Array:
-    """Project numeric speech features `(B, T, F)` into `(T, B, N, d_model)` external drive."""
     stim_tbf = jnp.swapaxes(stim_btf, 0, 1)  # (T, B, F)
-    aud_drive = jnp.einsum("tbf,fd->tbd", stim_tbf, seeg_p.W_speech_in)  # (T, B, d_model)
+    aud_drive = jnp.einsum("tbf,fd->tbd", stim_tbf, seeg_p.W_audio_in)
     T, B, dm = aud_drive.shape
     ext = jnp.zeros((T, B, n_regions, dm), dtype=jnp.float32)
     ext = ext.at[:, :, a1_idx, :].add(aud_drive[:, :, None, :])
-    ext = ext.at[:, :, pfc_idx, :].add(speech_rule[None, None, None, :])
+    ext = ext.at[:, :, pfc_idx, :].add(cond_rule[None, None, None, :])
     return ext
 
 
@@ -363,19 +449,43 @@ def _seeg_temporal_corr_and_mse(
     tgt_tbn: jax.Array,
     parcel_weight: jax.Array,
 ) -> Tuple[jax.Array, jax.Array, jax.Array]:
-    """Compute per-parcel temporal Pearson r across `(T, B)` and weighted (corr_loss, mse)."""
-    # Flatten (T, B) -> (M, N) per parcel (or mean across B of per-epoch temporal r)
     p_c = pred_tbn - jnp.mean(pred_tbn, axis=0, keepdims=True)
     t_c = tgt_tbn - jnp.mean(tgt_tbn, axis=0, keepdims=True)
-    num = jnp.sum(p_c * t_c, axis=0)  # (B, N)
+    num = jnp.sum(p_c * t_c, axis=0)
     den = jnp.sqrt(jnp.sum(p_c ** 2, axis=0) * jnp.sum(t_c ** 2, axis=0) + 1e-8)
-    r_bn = num / den
-    r_parcel = jnp.mean(r_bn, axis=0)  # (N,)
+    r_parcel = jnp.mean(num / den, axis=0)
     w_norm = parcel_weight / (jnp.sum(parcel_weight) + 1e-8)
     corr_loss = 1.0 - jnp.sum(w_norm * r_parcel)
     mse_parcel = jnp.mean((pred_tbn - tgt_tbn) ** 2, axis=(0, 1))
     mse_loss = jnp.sum(w_norm * mse_parcel)
     return corr_loss, mse_loss, r_parcel
+
+
+def _compute_dynamical_summary(hga_tbn: onp.ndarray, cov_mask: onp.ndarray, dt_s: float = 0.025) -> Dict[str, float]:
+    """Compute intrinsic timescale tau_1e (s) and high-frequency switching rate on (T, B, N)."""
+    X = hga_tbn[:, :, cov_mask]  # (T, B, Nc)
+    Xc = X - X.mean(axis=0, keepdims=True)
+    var = (Xc ** 2).mean(axis=0) + 1e-8
+    T = Xc.shape[0]
+    max_lag = min(40, T // 3)
+    acfs = []
+    for lag in range(1, max_lag + 1):
+        c = (Xc[:-lag] * Xc[lag:]).mean(axis=0) / var
+        acfs.append(float(onp.mean(c)))
+    tau_1e = float(max_lag * dt_s)
+    for lag, val in enumerate(acfs, start=1):
+        if val <= 1.0 / onp.e:
+            tau_1e = float(lag * dt_s)
+            break
+    # Normalized temporal derivative energy (proxy for dynamic switching / complexity)
+    diff_std = float(onp.mean(onp.std(onp.diff(Xc, axis=0), axis=0) / onp.sqrt(var)))
+    return {"tau_1e_s": round(tau_1e, 4), "diff_norm_std": round(diff_std, 4)}
+
+
+def _slice_stim_features(arr: onp.ndarray, use_tribe: bool) -> onp.ndarray:
+    if use_tribe or arr.shape[-1] <= 16:
+        return arr.astype(onp.float32)
+    return arr[..., :16].astype(onp.float32)
 
 
 def evaluate_multitask(
@@ -387,11 +497,11 @@ def evaluate_multitask(
     openneuro_data: Dict[str, jax.Array],
     seeg_data: Dict[str, jax.Array],
     L_eeg: jax.Array,
-    vis_extra: Tuple[int, ...],
     eval_batches_open: Tuple[Any, Any, Any],
 ) -> Dict[str, Any]:
-    """Evaluate ONE shared model on strictly held-out OpenNeuro + anonymized sEEG splits."""
+    """Evaluate ONE shared model on strictly held-out OpenNeuro + 3-condition sEEG splits."""
     n_regions = hp.n_regions
+    core_mat = _materialize_core_params(params.core, n_regions)
     m1_idx = jnp.asarray([i for i in M1_NODES if i < n_regions] or [0], dtype=jnp.int32)
     a1_idx = jnp.asarray([i for i in A1_NODES if i < n_regions] or [0], dtype=jnp.int32)
     pfc_idx = jnp.asarray([i for i in PFC_NODES if i < n_regions] or [min(2, n_regions - 1)], dtype=jnp.int32)
@@ -402,7 +512,9 @@ def evaluate_multitask(
     triu_i, triu_j = onp.triu_indices(n_regions, k=1)
     triu_i_j, triu_j_j = jnp.asarray(triu_i, dtype=jnp.int32), jnp.asarray(triu_j, dtype=jnp.int32)
     _, _, _, rules = _make_task_banks(hp.d_model)
-    speech_rule = jnp.asarray(rules[3], dtype=jnp.float32)
+    rule_sp = jnp.asarray(rules[3], dtype=jnp.float32)
+    rule_mu = jnp.asarray(rules[4], dtype=jnp.float32)
+    rule_re = jnp.asarray(rules[5], dtype=jnp.float32)
 
     def _masked_mean(arr, mask):
         w = mask[..., None]
@@ -415,42 +527,47 @@ def evaluate_multitask(
         fc_sim = Xn.T @ Xn
         return _cos_sim(fc_sim[triu_i_j, triu_j_j], emp_fc[triu_i_j, triu_j_j])
 
-    def _trial_feats(p_core, ext_b):
+    def _trial_feats(ext_b):
         st0 = make_zero_state(ext_b.shape[1], hp, max_lag)
-        _, diag = rollout_multitask(p_core, static, st0, ext_b, hp, use_checkpoint=False)
+        _, diag = rollout_multitask(core_mat, static, st0, ext_b, hp, use_checkpoint=False)
         m1 = jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1)
         resp = jnp.mean(m1[win_idx, :], axis=1).T
-        logits = p_core.readout_scale * resp + p_core.readout_bias
+        logits = core_mat.readout_scale * resp + core_mat.readout_bias
         bold_drive = diag.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(diag.y ** 2, axis=-1) + 1e-8)
         bold_tr = jnp.swapaxes(jnp.mean(bold_drive[win_idx, :, :], axis=1), 0, 1)
         erp_drive = diag.y[..., 0] + 0.5 * diag.hga_dendritic
         erp_tr = jnp.swapaxes(jnp.mean(erp_drive[win_idx, :, :], axis=1), 0, 1)
         return jax.nn.sigmoid(logits)[:, 2:], bold_tr[:, 2:], erp_tr[:, 2:], bold_drive[T_CUE:]
 
+    def _eval_seeg_cond(cond: str, cond_rule: jax.Array, add_rest_noise: bool = False):
+        stim_val = seeg_data[f"{cond}_stim_val"]
+        ext = _build_audio_ext_seq(params.seeg, stim_val, n_regions, a1_idx, pfc_idx, cond_rule)
+        if add_rest_noise:
+            ext = ext + jax.random.normal(jax.random.PRNGKey(321), ext.shape) * 0.05
+        st0 = make_zero_state(stim_val.shape[0], hp, max_lag)
+        _, diag = rollout_multitask(core_mat, static, st0, ext, hp, use_checkpoint=False)
+        w0 = cfg.seeg_warmup_steps
+        raw = diag.hga_dendritic[w0:] + params.seeg.seeg_y_mix * diag.y[w0:, :, :, 0]
+        pred = params.seeg.seeg_scale[None, None, :] * raw + params.seeg.seeg_bias[None, None, :]
+        return pred
+
     ev116, ev148, ev3500 = eval_batches_open
     with jax.default_matmul_precision(cfg.matmul_precision):
-        p1, b1, erp1, bs1 = _trial_feats(params.core, ev116[0])
-        p2, b2, _, bs2 = _trial_feats(params.core, ev148[0])
-        p3, b3, _, bs3 = _trial_feats(params.core, ev3500[0])
+        p1, b1, erp1, bs1 = _trial_feats(ev116[0])
+        p2, b2, _, bs2 = _trial_feats(ev148[0])
+        p3, b3, _, bs3 = _trial_feats(ev3500[0])
+        pred_sp = _eval_seeg_cond("speech", rule_sp)
+        pred_mu = _eval_seeg_cond("music", rule_mu) if "music_stim_val" in seeg_data else None
+        pred_re = _eval_seeg_cond("rest", rule_re, add_rest_noise=True) if "rest_stim_val" in seeg_data else None
+        jax.block_until_ready(pred_sp)
 
-        # sEEG held-out validation epochs (unseen story tail)
-        stim_val = seeg_data["stim_epochs_val"]  # (N_val, T_ep, 16)
-        ext_seeg = _build_seeg_ext_seq(
-            params.seeg, stim_val, n_regions, a1_idx, pfc_idx, speech_rule
-        )
-        st0_s = make_zero_state(stim_val.shape[0], hp, max_lag)
-        _, diag_s = rollout_multitask(params.core, static, st0_s, ext_seeg, hp, use_checkpoint=False)
-        w0 = cfg.seeg_warmup_steps
-        raw_s = diag_s.hga_dendritic[w0:] + params.seeg.seeg_y_mix * diag_s.y[w0:, :, :, 0]
-        pred_s = params.seeg.seeg_scale[None, None, :] * raw_s + params.seeg.seeg_bias[None, None, :]
-        jax.block_until_ready(pred_s)
-
-    # OpenNeuro held-out metrics
+    # OpenNeuro held-out metrics (both train and test reported explicitly for transparency!)
     t1 = ev116[1][:, 2:]
     glm1 = _masked_mean(b1, t1) - _masked_mean(b1, 1.0 - t1)
     p300_s = L_eeg @ (_masked_mean(erp1, t1) - _masked_mean(erp1, 1.0 - t1))
     m116 = {
         "beh_auroc": round(_compute_auroc_np(onp.asarray(p1), onp.asarray(t1)), 4),
+        "train_glm_tgt_std_cos": round(float(_cos_sim(glm1, openneuro_data["d116_train_glm_tgt_std"])), 4),
         "test_glm_tgt_std_cos": round(float(_cos_sim(glm1, openneuro_data["d116_test_glm_tgt_std"])), 4),
         "test_p300_topo_cos": round(float(_cos_sim(p300_s, openneuro_data["d116_test_p300"])), 4),
         "test_fc_r": round(float(_fc_corr(bs1, openneuro_data["d116_test_fc"])), 4),
@@ -478,43 +595,57 @@ def evaluate_multitask(
     glm3_cf = _masked_mean(b3, conj3) - _masked_mean(b3, 1.0 - conj3)
     m3500 = {
         "beh_auroc": round(_compute_auroc_np(onp.asarray(p3), onp.asarray(t3)), 4),
+        "train_glm_arr_sng_cos": round(float(_cos_sim(glm3_as, openneuro_data["d3500_train_glm_arr_sng"])), 4),
         "test_glm_arr_sng_cos": round(float(_cos_sim(glm3_as, openneuro_data["d3500_test_glm_arr_sng"])), 4),
         "test_glm_conj_feat_cos": round(float(_cos_sim(glm3_cf, openneuro_data["d3500_test_glm_conj_feat"])), 4),
         "test_fc_r": round(float(_fc_corr(bs3, openneuro_data["d3500_test_fc"])), 4),
     }
 
-    # sEEG held-out metrics (both train-cohort tail & unseen-subject cohort tail!)
-    pw = seeg_data["parcel_weight"]
-    cov = onp.asarray(seeg_data["parcel_covered_mask"]).astype(bool)
-    split_r = onp.asarray(seeg_data["parcel_split_r"])
+    # Leak-free sEEG held-out metrics (using top10_train_idx selected strictly on train!)
+    def _summarize_seeg(cond: str, pred_tbn: jax.Array):
+        w0 = cfg.seeg_warmup_steps
+        pw = seeg_data[f"{cond}_parcel_weight"]
+        cov_eval = onp.asarray(seeg_data[f"{cond}_parcel_cov_eval"]).astype(bool)
+        top10_tr = onp.asarray(seeg_data[f"{cond}_top10_train_idx"]).astype(onp.int32)
+        val_ceil = onp.asarray(seeg_data[f"{cond}_parcel_val_unseen_r"])
+        tgt_tr = jnp.swapaxes(seeg_data[f"{cond}_hga_val_traincohort"], 0, 1)[w0:]
+        tgt_un = jnp.swapaxes(seeg_data[f"{cond}_hga_val_unseencohort"], 0, 1)[w0:]
+        _, _, r_tr_p = _seeg_temporal_corr_and_mse(pred_tbn, tgt_tr, pw)
+        _, mse_un, r_un_p = _seeg_temporal_corr_and_mse(pred_tbn, tgt_un, pw)
+        r_tr_np, r_un_np = onp.asarray(r_tr_p), onp.asarray(r_un_p)
+        aud_cov = [i for i in aud_temp_idx if cov_eval[i]]
+        non_top10 = cov_eval.copy()
+        non_top10[top10_tr] = False
+        dyn = _compute_dynamical_summary(onp.asarray(pred_tbn), cov_eval, dt_s=cfg.dt_ms / 1000.0)
+        return {
+            "val_r_cov_unseen": round(float(onp.mean(r_un_np[cov_eval])), 4) if cov_eval.any() else 0.0,
+            "val_r_cov_traincohort": round(float(onp.mean(r_tr_np[cov_eval])), 4) if cov_eval.any() else 0.0,
+            "val_r_top10_tr_unseen": round(float(onp.mean(r_un_np[top10_tr])), 4) if len(top10_tr) else 0.0,
+            "val_r_nonaud_unseen": round(float(onp.mean(r_un_np[non_top10])), 4) if non_top10.any() else 0.0,
+            "val_r_aud_temp_unseen": round(float(onp.mean(r_un_np[aud_cov])), 4) if aud_cov else 0.0,
+            "true_val_ceiling_top10_tr": round(float(onp.mean(val_ceil[top10_tr])), 4) if len(top10_tr) else 0.0,
+            "true_val_ceiling_cov": round(float(onp.mean(val_ceil[cov_eval])), 4) if cov_eval.any() else 0.0,
+            "val_mse_unseen": round(float(mse_un), 4),
+            "sim_dynamics": dyn,
+        }
 
-    tgt_val_tr = jnp.swapaxes(seeg_data["hga_epochs_val_train_cohort"], 0, 1)[w0:]
-    tgt_val_un = jnp.swapaxes(seeg_data["hga_epochs_val_unseen_cohort"], 0, 1)[w0:]
-    _, mse_tr, r_tr_p = _seeg_temporal_corr_and_mse(pred_s, tgt_val_tr, pw)
-    _, mse_un, r_un_p = _seeg_temporal_corr_and_mse(pred_s, tgt_val_un, pw)
-    r_tr_np = onp.asarray(r_tr_p)
-    r_un_np = onp.asarray(r_un_p)
-
-    # Top-10 most reliable parcels by human split-half r
-    cov_idx = onp.where(cov)[0]
-    top10_idx = cov_idx[onp.argsort(split_r[cov_idx])[-min(10, len(cov_idx)) :]] if len(cov_idx) else onp.array([], dtype=onp.int32)
-    aud_cov = [i for i in aud_temp_idx if cov[i]]
-
-    m_seeg = {
-        "val_tail_r_covered_traincohort": round(float(onp.mean(r_tr_np[cov])), 4) if cov.any() else 0.0,
-        "val_tail_r_covered_unseencohort": round(float(onp.mean(r_un_np[cov])), 4) if cov.any() else 0.0,
-        "val_tail_r_top10_traincohort": round(float(onp.mean(r_tr_np[top10_idx])), 4) if len(top10_idx) else 0.0,
-        "val_tail_r_top10_unseencohort": round(float(onp.mean(r_un_np[top10_idx])), 4) if len(top10_idx) else 0.0,
-        "val_tail_r_aud_temp_unseencohort": round(float(onp.mean(r_un_np[aud_cov])), 4) if aud_cov else 0.0,
-        "human_split_r_top10_ceiling": round(float(onp.mean(split_r[top10_idx])), 4) if len(top10_idx) else 0.0,
-        "val_tail_mse_unseencohort": round(float(mse_un), 4),
-    }
-    return {
+    out: Dict[str, Any] = {
         "ds000116_test": m116,
         "ds000148_test": m148,
         "ds003500_test": m3500,
-        "seeg_speech_val": m_seeg,
+        "seeg_speech_val": _summarize_seeg("speech", pred_sp),
     }
+    if pred_mu is not None:
+        out["seeg_music_val"] = _summarize_seeg("music", pred_mu)
+    if pred_re is not None:
+        cov_re = onp.asarray(seeg_data["rest_parcel_cov_eval"]).astype(bool)
+        w0 = cfg.seeg_warmup_steps
+        emp_re = onp.asarray(jnp.swapaxes(seeg_data["rest_hga_val_unseencohort"], 0, 1)[w0:])
+        out["seeg_rest_val"] = {
+            "sim_dynamics": _compute_dynamical_summary(onp.asarray(pred_re), cov_re, dt_s=cfg.dt_ms / 1000.0),
+            "emp_dynamics": _compute_dynamical_summary(emp_re, cov_re, dt_s=cfg.dt_ms / 1000.0),
+        }
+    return out
 
 
 def train_multitask(
@@ -523,27 +654,39 @@ def train_multitask(
     openneuro_npz: Dict[str, onp.ndarray],
     seeg_npz: Dict[str, onp.ndarray],
     verbose: bool = True,
-) -> Tuple[UnifiedParams, Dict[str, Any]]:
-    """Run unified 4-task GPU training with per-task normalized gradient balancing."""
+) -> Tuple[UnifiedParams, MultiTaskStatic, Dict[str, Any]]:
+    """Run unified multi-task GPU training and return `(params, static, report)`."""
     t_start = time.perf_counter()
     c_anat = anatomy["c_anat"]
     lengths = anatomy["lengths"]
     h_lvl = anatomy["h_lvl"]
     ras_17 = anatomy["ras_17"]
-    vis_extra = anatomy["vis_extra"]
     n_regions = int(c_anat.shape[0])
 
     open_dev = {k: jnp.asarray(v, dtype=jnp.float32) for k, v in openneuro_npz.items()}
+
+    # Slice stimulus features (16 fast vs 32 fast+TRIBE) consistently across all sEEG conditions
+    seeg_proc: Dict[str, onp.ndarray] = {}
+    for k, v in seeg_npz.items():
+        if k.endswith("_stim_train") or k.endswith("_stim_val"):
+            seeg_proc[k] = _slice_stim_features(onp.asarray(v), cfg.use_tribe_features)
+        else:
+            seeg_proc[k] = onp.asarray(v)
+
     seeg_dev = {
-        k: jnp.asarray(v, dtype=jnp.bool_ if v.dtype == onp.bool_ else jnp.float32)
-        for k, v in seeg_npz.items()
+        k: jnp.asarray(
+            v,
+            dtype=jnp.bool_ if v.dtype == onp.bool_ else (jnp.int32 if onp.issubdtype(v.dtype, onp.integer) else jnp.float32),
+        )
+        for k, v in seeg_proc.items()
     }
     L_eeg = build_dipole_eeg_leadfield(ras_17, onp.asarray(openneuro_npz["d116_eeg_xyz"]))
 
-    n_speech_feats = int(seeg_npz["stim_epochs_train"].shape[-1])
+    n_audio_feats = int(seeg_proc["speech_stim_train"].shape[-1])
     params, static, hp, max_lag = init_unified_params(
-        cfg, jax.random.PRNGKey(cfg.seed), c_anat, lengths, h_lvl, n_speech_feats=n_speech_feats
+        cfg, jax.random.PRNGKey(cfg.seed), c_anat, lengths, h_lvl, n_audio_feats=n_audio_feats
     )
+    p_counts = count_trainable_params(params)
 
     m1_idx = jnp.asarray([i for i in M1_NODES if i < n_regions] or [0], dtype=jnp.int32)
     a1_idx = jnp.asarray([i for i in A1_NODES if i < n_regions] or [0], dtype=jnp.int32)
@@ -554,7 +697,8 @@ def train_multitask(
     triu_i, triu_j = onp.triu_indices(n_regions, k=1)
     triu_i_j, triu_j_j = jnp.asarray(triu_i, dtype=jnp.int32), jnp.asarray(triu_j, dtype=jnp.int32)
     _, _, _, rules = _make_task_banks(hp.d_model)
-    speech_rule = jnp.asarray(rules[3], dtype=jnp.float32)
+    rule_sp = jnp.asarray(rules[3], dtype=jnp.float32)
+    rule_mu = jnp.asarray(rules[4], dtype=jnp.float32)
 
     def _masked_mean(arr, mask):
         w = mask[..., None]
@@ -571,7 +715,8 @@ def train_multitask(
         fc_sim = Xn.T @ Xn
         return _cos_sim(fc_sim[triu_i_j, triu_j_j], emp_fc[triu_i_j, triu_j_j])
 
-    def _trial_feats(p_core, ext_b):
+    def _trial_feats(p_core_raw, ext_b):
+        p_core = _materialize_core_params(p_core_raw, n_regions)
         st0 = make_zero_state(ext_b.shape[1], hp, max_lag)
         _, diag = rollout_multitask(p_core, static, st0, ext_b, hp, use_checkpoint=True)
         m1 = jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1)
@@ -587,6 +732,8 @@ def train_multitask(
         logits, bold_tr, erp_tr, bold_seq = _trial_feats(up.core, ext_b)
         tgt = lbl_b[:, 2:]
         l_beh = _bce(logits[:, 2:], tgt, pos_w=2.5)
+        if not cfg.supervise_openneuro_brain:
+            return l_beh
         b_v, e_v = bold_tr[:, 2:], erp_tr[:, 2:]
         glm_sim = _masked_mean(b_v, tgt) - _masked_mean(b_v, 1.0 - tgt)
         l_glm = 1.0 - _cos_sim(glm_sim, open_dev["d116_train_glm_tgt_std"])
@@ -598,8 +745,10 @@ def train_multitask(
     def loss_148(up: UnifiedParams, ext_b, lbl_b, lure_b):
         logits, bold_tr, _, bold_seq = _trial_feats(up.core, ext_b)
         tgt, lure = lbl_b[:, 2:], lure_b[:, 2:]
-        dist = jnp.clip(1.0 - tgt - lure, 0.0, 1.0)
         l_beh = _bce(logits[:, 2:], tgt, pos_w=2.0)
+        if not cfg.supervise_openneuro_brain:
+            return l_beh
+        dist = jnp.clip(1.0 - tgt - lure, 0.0, 1.0)
         b_v = bold_tr[:, 2:]
         glm_td = _masked_mean(b_v, tgt) - _masked_mean(b_v, dist)
         glm_ld = _masked_mean(b_v, lure) - _masked_mean(b_v, dist)
@@ -610,92 +759,109 @@ def train_multitask(
 
     def loss_3500(up: UnifiedParams, ext_b, lbl_b, arr_b, conj_b):
         logits, bold_tr, _, bold_seq = _trial_feats(up.core, ext_b)
-        tgt, arr, conj = lbl_b[:, 2:], arr_b[:, 2:], conj_b[:, 2:]
+        tgt = lbl_b[:, 2:]
         l_beh = _bce(logits[:, 2:], tgt, pos_w=1.5)
+        if not cfg.supervise_openneuro_brain:
+            return l_beh
+        arr, conj = arr_b[:, 2:], conj_b[:, 2:]
         b_v = bold_tr[:, 2:]
         glm_as = _masked_mean(b_v, arr) - _masked_mean(b_v, 1.0 - arr)
         glm_cf = _masked_mean(b_v, conj) - _masked_mean(b_v, 1.0 - conj)
         l_glm = 0.35 * (1.0 - _cos_sim(glm_as, open_dev["d3500_train_glm_arr_sng"])) + \
-                0.35 * (1.0 - _cos_sim(glm_cf, open_dev["d3500_train_glm_conj_feat"]))
+                0.10 * (1.0 - _cos_sim(glm_cf, open_dev["d3500_train_glm_conj_feat"]))
         l_fc = 1.0 - _fc_corr(bold_seq, open_dev["d3500_train_fc"])
         return l_beh + l_glm + 0.25 * l_fc
 
-    seeg_t_ep = int(seeg_npz["stim_epochs_train"].shape[1])
+    seeg_t_ep = int(seeg_proc["speech_stim_train"].shape[1])
     seeg_blk = cfg.seeg_checkpoint_block if (cfg.seeg_checkpoint_block > 1 and seeg_t_ep % cfg.seeg_checkpoint_block == 0) else 0
-    pw_dev = seeg_dev["parcel_weight"]
+    pw_sp = seeg_dev["speech_parcel_weight"]
+    has_music = cfg.include_seeg_music and ("music_stim_train" in seeg_proc) and (cfg.w_seeg_music > 0.0)
+    pw_mu = seeg_dev["music_parcel_weight"] if has_music else pw_sp
 
-    def loss_seeg(up: UnifiedParams, stim_btf, hga_btn):
-        ext_s = _build_seeg_ext_seq(up.seeg, stim_btf, n_regions, a1_idx, pfc_idx, speech_rule)
+    def _loss_seeg_cond(up: UnifiedParams, stim_btf, hga_btn, cond_rule, pw_c):
+        p_core = _materialize_core_params(up.core, n_regions)
+        ext_s = _build_audio_ext_seq(up.seeg, stim_btf, n_regions, a1_idx, pfc_idx, cond_rule)
         st0 = make_zero_state(stim_btf.shape[0], hp, max_lag)
         _, diag = rollout_multitask(
-            up.core, static, st0, ext_s, hp,
+            p_core, static, st0, ext_s, hp,
             use_checkpoint=True, checkpoint_block=seeg_blk, inner_checkpoint=True,
         )
         w0 = cfg.seeg_warmup_steps
         raw = diag.hga_dendritic[w0:] + up.seeg.seeg_y_mix * diag.y[w0:, :, :, 0]
         pred = up.seeg.seeg_scale[None, None, :] * raw + up.seeg.seeg_bias[None, None, :]
         tgt = jnp.swapaxes(hga_btn, 0, 1)[w0:]
-        l_corr, l_mse, _ = _seeg_temporal_corr_and_mse(pred, tgt, pw_dev)
+        l_corr, l_mse, _ = _seeg_temporal_corr_and_mse(pred, tgt, pw_c)
         return l_corr + 0.25 * l_mse
 
     def _norm_tree(g):
         nrm = jnp.sqrt(sum(jnp.sum(x ** 2) for x in jax.tree_util.tree_leaves(g)) + 1e-12)
         return jax.tree_util.tree_map(lambda x: x / nrm, g)
 
-    active_weights = (cfg.w_116, cfg.w_148, cfg.w_3500, cfg.w_seeg)
-    w_sum_active = max(sum(active_weights), 1e-8)
+    w_mu_eff = cfg.w_seeg_music if has_music else 0.0
+    w_sum = max(cfg.w_116 + cfg.w_148 + cfg.w_3500 + cfg.w_seeg_speech + w_mu_eff, 1e-8)
 
     with jax.default_matmul_precision(cfg.matmul_precision):
         @jax.jit
-        def train_step(up, opt_st, b116, b148, b3500, bseeg, lr):
+        def train_step(up, opt_st, b116, b148, b3500, bsp, bmu, lr):
             grads_acc = jax.tree_util.tree_map(jnp.zeros_like, up)
-            l1 = l2 = l3 = l4 = jnp.float32(0.0)
+            l1 = l2 = l3 = l4 = l5 = jnp.float32(0.0)
             if cfg.w_116 > 0.0:
                 l1, g1 = jax.value_and_grad(loss_116)(up, *b116)
                 g1_u = _norm_tree(g1) if cfg.balanced_grad else g1
-                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_116 / w_sum_active) * b, grads_acc, g1_u)
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_116 / w_sum) * b, grads_acc, g1_u)
             if cfg.w_148 > 0.0:
                 l2, g2 = jax.value_and_grad(loss_148)(up, *b148)
                 g2_u = _norm_tree(g2) if cfg.balanced_grad else g2
-                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_148 / w_sum_active) * b, grads_acc, g2_u)
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_148 / w_sum) * b, grads_acc, g2_u)
             if cfg.w_3500 > 0.0:
                 l3, g3 = jax.value_and_grad(loss_3500)(up, *b3500)
                 g3_u = _norm_tree(g3) if cfg.balanced_grad else g3
-                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_3500 / w_sum_active) * b, grads_acc, g3_u)
-            if cfg.w_seeg > 0.0:
-                l4, g4 = jax.value_and_grad(loss_seeg)(up, *bseeg)
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_3500 / w_sum) * b, grads_acc, g3_u)
+            if cfg.w_seeg_speech > 0.0:
+                l4, g4 = jax.value_and_grad(lambda p, s, h: _loss_seeg_cond(p, s, h, rule_sp, pw_sp))(up, *bsp)
                 g4_u = _norm_tree(g4) if cfg.balanced_grad else g4
-                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_seeg / w_sum_active) * b, grads_acc, g4_u)
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_seeg_speech / w_sum) * b, grads_acc, g4_u)
+            if has_music:
+                l5, g5 = jax.value_and_grad(lambda p, s, h: _loss_seeg_cond(p, s, h, rule_mu, pw_mu))(up, *bmu)
+                g5_u = _norm_tree(g5) if cfg.balanced_grad else g5
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_mu_eff / w_sum) * b, grads_acc, g5_u)
+            # Re-normalize combined gradient so AdamW eps/weight-decay ratio is IDENTICAL across arms!
+            if cfg.balanced_grad:
+                grads_acc = _norm_tree(grads_acc)
             up_n, opt_n, gn = _adamw_step(
                 up, grads_acc, opt_st, lr=lr, clip_norm=cfg.clip_norm, wd=cfg.weight_decay
             )
-            return up_n, opt_n, (l1, l2, l3, l4), gn
+            return up_n, opt_n, (l1, l2, l3, l4, l5), gn
 
-        # Fixed held-out evaluation batches for OpenNeuro tasks
         rng_ev = onp.random.default_rng(777)
         ev_b = min(32, max(16, cfg.batch_openneuro * 2))
         ev_open = (
             sample_ds000116_batch(rng_ev, ev_b, cfg.d_model, n_regions),
             sample_ds000148_batch(rng_ev, ev_b, cfg.d_model, n_regions),
-            sample_ds003500_batch(rng_ev, ev_b, cfg.d_model, vis_extra, n_regions),
+            sample_ds003500_batch(rng_ev, ev_b, cfg.d_model, n_regions),
         )
 
-        stim_tr_np = onp.asarray(seeg_npz["stim_epochs_train"], dtype=onp.float32)
-        hga_tr_np = onp.asarray(seeg_npz["hga_epochs_train"], dtype=onp.float32)
-        n_seeg_tr = stim_tr_np.shape[0]
+        sp_stim_tr, sp_hga_tr = seeg_proc["speech_stim_train"], seeg_proc["speech_hga_train"]
+        n_sp = sp_stim_tr.shape[0]
+        if has_music:
+            mu_stim_tr, mu_hga_tr = seeg_proc["music_stim_train"], seeg_proc["music_hga_train"]
+            n_mu = mu_stim_tr.shape[0]
+        else:
+            mu_stim_tr, mu_hga_tr, n_mu = sp_stim_tr, sp_hga_tr, n_sp
 
         opt_st = _adamw_init(params)
         rng_tr = onp.random.default_rng(cfg.seed + 100)
         step_ms = []
         loss_trace = []
-        eval_history = []
 
         for s in range(cfg.n_steps):
             b116 = sample_ds000116_batch(rng_tr, cfg.batch_openneuro, cfg.d_model, n_regions)
             b148 = sample_ds000148_batch(rng_tr, cfg.batch_openneuro, cfg.d_model, n_regions)
-            b3500 = sample_ds003500_batch(rng_tr, cfg.batch_openneuro, cfg.d_model, vis_extra, n_regions)
-            idx_s = rng_tr.integers(0, n_seeg_tr, size=(cfg.batch_seeg,))
-            bseeg = (jnp.asarray(stim_tr_np[idx_s]), jnp.asarray(hga_tr_np[idx_s]))
+            b3500 = sample_ds003500_batch(rng_tr, cfg.batch_openneuro, cfg.d_model, n_regions)
+            i_sp = rng_tr.integers(0, n_sp, size=(cfg.batch_seeg,))
+            bsp = (jnp.asarray(sp_stim_tr[i_sp]), jnp.asarray(sp_hga_tr[i_sp]))
+            i_mu = rng_tr.integers(0, n_mu, size=(cfg.batch_seeg,))
+            bmu = (jnp.asarray(mu_stim_tr[i_mu]), jnp.asarray(mu_hga_tr[i_mu]))
 
             if s < cfg.warmup_steps:
                 lr_v = cfg.lr_max * (s + 1) / max(cfg.warmup_steps, 1)
@@ -704,8 +870,8 @@ def train_multitask(
                 lr_v = cfg.lr_min + (cfg.lr_max - cfg.lr_min) * cos_d
 
             t0 = time.perf_counter()
-            params, opt_st, (l1, l2, l3, l4), gn = train_step(
-                params, opt_st, b116, b148, b3500, bseeg, jnp.float32(lr_v)
+            params, opt_st, (l1, l2, l3, l4, l5), gn = train_step(
+                params, opt_st, b116, b148, b3500, bsp, bmu, jnp.float32(lr_v)
             )
             jax.block_until_ready(l1)
             if s >= 1:
@@ -717,24 +883,25 @@ def train_multitask(
                     "l116": round(float(l1), 4),
                     "l148": round(float(l2), 4),
                     "l3500": round(float(l3), 4),
-                    "lseeg": round(float(l4), 4),
+                    "lspeech": round(float(l4), 4),
+                    "lmusic": round(float(l5), 4),
                     "gnorm": round(float(gn), 4),
                 })
                 if verbose:
                     print(
                         f"step {s:4d}/{cfg.n_steps} | l116={float(l1):.3f} l148={float(l2):.3f} "
-                        f"l3500={float(l3):.3f} lseeg={float(l4):.3f} | gn={float(gn):.3f}",
+                        f"l3500={float(l3):.3f} lsp={float(l4):.3f} lmu={float(l5):.3f}",
                         flush=True,
                     )
 
         final_eval = evaluate_multitask(
-            params, static, hp, max_lag, cfg, open_dev, seeg_dev, L_eeg, vis_extra, ev_open
+            params, static, hp, max_lag, cfg, open_dev, seeg_dev, L_eeg, ev_open
         )
-        eval_history.append({"step": cfg.n_steps, **final_eval})
 
     mem = jax.devices()[0].memory_stats() or {}
     report = {
         "config": cfg._asdict(),
+        "param_counts": p_counts,
         "device": str(jax.devices()[0]),
         "max_lag": int(max_lag),
         "wall_s": round(time.perf_counter() - t_start, 2),
@@ -743,7 +910,7 @@ def train_multitask(
         "loss_trace": loss_trace,
         "final_eval": final_eval,
     }
-    return params, report
+    return params, static, report
 
 
 def save_multitask_checkpoint(
@@ -751,13 +918,17 @@ def save_multitask_checkpoint(
     params: UnifiedParams,
     cfg: MultiTaskTrainerConfig,
     report: Optional[Dict[str, Any]] = None,
+    static: Optional[MultiTaskStatic] = None,
 ) -> str:
-    """Save UnifiedParams + config/metrics cleanly as a portable `.npz` (no pickle)."""
+    """Save UnifiedParams + frozen static (W_K, W_V) + config/metrics cleanly (zero pickle)."""
     arrays = {}
     for k in params.core._fields:
         arrays[f"core__{k}"] = onp.asarray(getattr(params.core, k))
     for k in params.seeg._fields:
         arrays[f"seeg__{k}"] = onp.asarray(getattr(params.seeg, k))
+    if static is not None:
+        arrays["static__W_K"] = onp.asarray(static.W_K)
+        arrays["static__W_V"] = onp.asarray(static.W_V)
     arrays["meta__config_json"] = onp.array(json.dumps(cfg._asdict()))
     if report is not None:
         arrays["meta__report_json"] = onp.array(json.dumps(report))
@@ -766,11 +937,18 @@ def save_multitask_checkpoint(
     return out_npz
 
 
-def load_multitask_checkpoint(ckpt_npz: str) -> Tuple[UnifiedParams, MultiTaskTrainerConfig, Dict[str, Any]]:
-    """Load UnifiedParams, config, and optional report from `.npz` checkpoint."""
+def load_multitask_checkpoint(
+    ckpt_npz: str,
+) -> Tuple[UnifiedParams, MultiTaskTrainerConfig, Dict[str, Any], Dict[str, jax.Array]]:
+    """Load UnifiedParams, config, report, and saved static tensors (`W_K`, `W_V`)."""
     d = onp.load(ckpt_npz, allow_pickle=False)
     core = MultiTaskParams(**{k: jnp.asarray(d[f"core__{k}"]) for k in MultiTaskParams._fields})
     seeg = SeegMonitorParams(**{k: jnp.asarray(d[f"seeg__{k}"]) for k in SeegMonitorParams._fields})
     cfg = MultiTaskTrainerConfig(**json.loads(str(d["meta__config_json"])))
     rep = json.loads(str(d["meta__report_json"])) if "meta__report_json" in d.files else {}
-    return UnifiedParams(core=core, seeg=seeg), cfg, rep
+    static_saved = {
+        k[len("static__") :]: jnp.asarray(d[k])
+        for k in d.files
+        if k.startswith("static__")
+    }
+    return UnifiedParams(core=core, seeg=seeg), cfg, rep, static_saved

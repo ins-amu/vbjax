@@ -1,0 +1,108 @@
+{
+  "margin_steps": 100,
+  "lambda_mm": 8.0,
+  "max_dist_mm": 18.0,
+  "tribe_pca_dim": 16,
+  "conditions": {
+    "speech": {
+      "n_epochs_train": 91,
+      "n_epochs_val": 23,
+      "n_cov_train": 90,
+      "n_cov_eval": 72,
+      "true_val_unseen_r_all_cov": 0.0336,
+      "true_val_unseen_r_top10_tr": 0.1759,
+      "top10_train_idx": [
+        10,
+        9,
+        60,
+        41,
+        61,
+        98,
+        21,
+        86,
+        11,
+        90
+      ],
+      "linear_lag0_fast16": {
+        "r_cov_unseen": 0.0341,
+        "r_top10_tr_unseen": 0.1852,
+        "mse_unseen": 0.7291
+      },
+      "linear_trf500ms_fast16": {
+        "r_cov_unseen": 0.0475,
+        "r_top10_tr_unseen": 0.2749,
+        "mse_unseen": 0.7287
+      },
+      "linear_lag0_full32_tribe": {
+        "r_cov_unseen": 0.0346,
+        "r_top10_tr_unseen": 0.1806,
+        "mse_unseen": 0.8134
+      },
+      "linear_trf500ms_full32_tribe": {
+        "r_cov_unseen": 0.0458,
+        "r_top10_tr_unseen": 0.2751,
+        "mse_unseen": 0.8301
+      }
+    },
+    "music": {
+      "n_epochs_train": 92,
+      "n_epochs_val": 23,
+      "n_cov_train": 90,
+      "n_cov_eval": 72,
+      "true_val_unseen_r_all_cov": 0.0287,
+      "true_val_unseen_r_top10_tr": 0.1204,
+      "top10_train_idx": [
+        10,
+        9,
+        60,
+        61,
+        98,
+        90,
+        81,
+        13,
+        32,
+        62
+      ],
+      "linear_lag0_fast16": {
+        "r_cov_unseen": 0.0069,
+        "r_top10_tr_unseen": 0.0088,
+        "mse_unseen": 0.7123
+      },
+      "linear_trf500ms_fast16": {
+        "r_cov_unseen": 0.0218,
+        "r_top10_tr_unseen": 0.1213,
+        "mse_unseen": 0.734
+      },
+      "linear_lag0_full32_tribe": {
+        "r_cov_unseen": 0.012,
+        "r_top10_tr_unseen": 0.0282,
+        "mse_unseen": 0.7421
+      },
+      "linear_trf500ms_full32_tribe": {
+        "r_cov_unseen": 0.0166,
+        "r_top10_tr_unseen": 0.1128,
+        "mse_unseen": 0.7596
+      }
+    },
+    "rest": {
+      "n_epochs_train": 92,
+      "n_epochs_val": 23,
+      "n_cov_train": 90,
+      "n_cov_eval": 72,
+      "true_val_unseen_r_all_cov": 0.0094,
+      "true_val_unseen_r_top10_tr": 0.032,
+      "top10_train_idx": [
+        40,
+        21,
+        41,
+        29,
+        99,
+        70,
+        61,
+        75,
+        60,
+        48
+      ]
+    }
+  }
+}
