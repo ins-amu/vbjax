@@ -1,0 +1,262 @@
+[
+  {
+    "name": "joint_interleaved_800",
+    "schedule": "interleaved",
+    "precision_mode": "dual",
+    "use_error_port": true,
+    "n_steps": 800,
+    "wall_s": 104.83,
+    "mean_auroc": 0.7287,
+    "loss_trace": [
+      [
+        0,
+        1.4606,
+        1.249
+      ],
+      [
+        199,
+        0.958,
+        0.258
+      ],
+      [
+        399,
+        0.8673,
+        0.149
+      ],
+      [
+        599,
+        0.7457,
+        0.241
+      ],
+      [
+        799,
+        0.7041,
+        0.54
+      ]
+    ],
+    "per_task": {
+      "vis_search": {
+        "auroc": 0.5976,
+        "p_pos": 0.4772,
+        "p_neg": 0.4352,
+        "gap": 0.0421
+      },
+      "vis_oddball": {
+        "auroc": 0.8033,
+        "p_pos": 0.4932,
+        "p_neg": 0.3716,
+        "gap": 0.1217
+      },
+      "aud_oddball": {
+        "auroc": 1.0,
+        "p_pos": 0.9635,
+        "p_neg": 0.1479,
+        "gap": 0.8156
+      },
+      "vis_2back": {
+        "auroc": 0.5137,
+        "p_pos": 0.4505,
+        "p_neg": 0.4347,
+        "gap": 0.0158,
+        "p_lure": 0.2998,
+        "target_minus_lure": 0.1507,
+        "auroc_tgt_vs_lure": 0.8936
+      }
+    }
+  },
+  {
+    "name": "joint_blocked_800_full",
+    "schedule": "blocked_then_interleaved",
+    "precision_mode": "dual",
+    "use_error_port": true,
+    "n_steps": 800,
+    "wall_s": 93.34,
+    "mean_auroc": 0.6267,
+    "loss_trace": [
+      [
+        0,
+        1.5673,
+        1.171
+      ],
+      [
+        199,
+        0.9786,
+        0.167
+      ],
+      [
+        399,
+        1.0205,
+        0.839
+      ],
+      [
+        599,
+        0.7381,
+        0.228
+      ],
+      [
+        799,
+        0.7359,
+        0.203
+      ]
+    ],
+    "per_task": {
+      "vis_search": {
+        "auroc": 0.4534,
+        "p_pos": 0.4982,
+        "p_neg": 0.5041,
+        "gap": -0.006
+      },
+      "vis_oddball": {
+        "auroc": 0.5854,
+        "p_pos": 0.4912,
+        "p_neg": 0.4783,
+        "gap": 0.0129
+      },
+      "aud_oddball": {
+        "auroc": 0.9938,
+        "p_pos": 0.9717,
+        "p_neg": 0.1395,
+        "gap": 0.8321
+      },
+      "vis_2back": {
+        "auroc": 0.4743,
+        "p_pos": 0.4964,
+        "p_neg": 0.5021,
+        "gap": -0.0058,
+        "p_lure": 0.4859,
+        "target_minus_lure": 0.0105,
+        "auroc_tgt_vs_lure": 0.5708
+      }
+    }
+  },
+  {
+    "name": "joint_blocked_800_no_prec",
+    "schedule": "blocked_then_interleaved",
+    "precision_mode": "none",
+    "use_error_port": true,
+    "n_steps": 800,
+    "wall_s": 91.61,
+    "mean_auroc": 0.7387,
+    "loss_trace": [
+      [
+        0,
+        1.585,
+        0.844
+      ],
+      [
+        199,
+        0.9562,
+        0.267
+      ],
+      [
+        399,
+        1.0393,
+        0.877
+      ],
+      [
+        599,
+        0.7146,
+        0.205
+      ],
+      [
+        799,
+        0.7549,
+        0.216
+      ]
+    ],
+    "per_task": {
+      "vis_search": {
+        "auroc": 0.5857,
+        "p_pos": 0.5163,
+        "p_neg": 0.4789,
+        "gap": 0.0374
+      },
+      "vis_oddball": {
+        "auroc": 0.7805,
+        "p_pos": 0.5304,
+        "p_neg": 0.4471,
+        "gap": 0.0832
+      },
+      "aud_oddball": {
+        "auroc": 0.9993,
+        "p_pos": 0.9684,
+        "p_neg": 0.1694,
+        "gap": 0.799
+      },
+      "vis_2back": {
+        "auroc": 0.5891,
+        "p_pos": 0.5157,
+        "p_neg": 0.486,
+        "gap": 0.0297,
+        "p_lure": 0.4128,
+        "target_minus_lure": 0.1028,
+        "auroc_tgt_vs_lure": 0.839
+      }
+    }
+  },
+  {
+    "name": "joint_blocked_800_no_err",
+    "schedule": "blocked_then_interleaved",
+    "precision_mode": "dual",
+    "use_error_port": false,
+    "n_steps": 800,
+    "wall_s": 91.77,
+    "mean_auroc": 0.525,
+    "loss_trace": [
+      [
+        0,
+        1.5673,
+        1.202
+      ],
+      [
+        199,
+        0.9602,
+        0.26
+      ],
+      [
+        399,
+        0.9428,
+        0.106
+      ],
+      [
+        599,
+        0.9152,
+        0.122
+      ],
+      [
+        799,
+        0.9364,
+        0.096
+      ]
+    ],
+    "per_task": {
+      "vis_search": {
+        "auroc": 0.5024,
+        "p_pos": 0.4954,
+        "p_neg": 0.4991,
+        "gap": -0.0037
+      },
+      "vis_oddball": {
+        "auroc": 0.516,
+        "p_pos": 0.5008,
+        "p_neg": 0.4989,
+        "gap": 0.0019
+      },
+      "aud_oddball": {
+        "auroc": 0.6162,
+        "p_pos": 0.5157,
+        "p_neg": 0.5055,
+        "gap": 0.0102
+      },
+      "vis_2back": {
+        "auroc": 0.4655,
+        "p_pos": 0.5019,
+        "p_neg": 0.5048,
+        "gap": -0.0029,
+        "p_lure": 0.5028,
+        "target_minus_lure": -0.0009,
+        "auroc_tgt_vs_lure": 0.5398
+      }
+    }
+  }
+]

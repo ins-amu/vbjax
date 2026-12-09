@@ -1,0 +1,190 @@
+[
+  {
+    "name": "refresh_R1_mix",
+    "refresh_every": 1,
+    "mode": "mix",
+    "n_steps": 60,
+    "refresh_count": 60,
+    "wall_s": 143.25,
+    "mean_step_ms": 2126.7,
+    "init_mse_train": 0.000688,
+    "final_mse_train": 3.3e-05,
+    "mse_reduction_pct": 95.17,
+    "init_mse_val75s": 0.000751,
+    "final_mse_val75s": 5.4e-05,
+    "init_r_train": 0.8811,
+    "final_r_train": 0.985,
+    "init_r_val75s": 0.8945,
+    "final_r_val75s": 0.9802,
+    "conn_recovery_r": 0.0603,
+    "loss_trace": [
+      [
+        0,
+        0.000695,
+        0.0023
+      ],
+      [
+        14,
+        9.4e-05,
+        0.0004
+      ],
+      [
+        29,
+        5.4e-05,
+        0.0001
+      ],
+      [
+        44,
+        4.4e-05,
+        0.0001
+      ],
+      [
+        59,
+        4.1e-05,
+        0.0
+      ]
+    ],
+    "peak_vram_mb": 4509.6
+  },
+  {
+    "name": "refresh_R5_mix",
+    "refresh_every": 5,
+    "mode": "mix",
+    "n_steps": 60,
+    "refresh_count": 12,
+    "wall_s": 94.16,
+    "mean_step_ms": 1452.5,
+    "init_mse_train": 0.000688,
+    "final_mse_train": 3.3e-05,
+    "mse_reduction_pct": 95.16,
+    "init_mse_val75s": 0.000751,
+    "final_mse_val75s": 5.4e-05,
+    "init_r_train": 0.8811,
+    "final_r_train": 0.9849,
+    "init_r_val75s": 0.8945,
+    "final_r_val75s": 0.9801,
+    "conn_recovery_r": 0.0608,
+    "loss_trace": [
+      [
+        0,
+        0.000695,
+        0.0023
+      ],
+      [
+        14,
+        9.5e-05,
+        0.0004
+      ],
+      [
+        29,
+        5.4e-05,
+        0.0001
+      ],
+      [
+        44,
+        4.4e-05,
+        0.0001
+      ],
+      [
+        59,
+        4.1e-05,
+        0.0
+      ]
+    ],
+    "peak_vram_mb": 4512.5
+  },
+  {
+    "name": "refresh_R10_mix",
+    "refresh_every": 10,
+    "mode": "mix",
+    "n_steps": 60,
+    "refresh_count": 6,
+    "wall_s": 89.4,
+    "mean_step_ms": 1369.6,
+    "init_mse_train": 0.000688,
+    "final_mse_train": 3.3e-05,
+    "mse_reduction_pct": 95.17,
+    "init_mse_val75s": 0.000751,
+    "final_mse_val75s": 5.4e-05,
+    "init_r_train": 0.8811,
+    "final_r_train": 0.9849,
+    "init_r_val75s": 0.8945,
+    "final_r_val75s": 0.9801,
+    "conn_recovery_r": 0.0609,
+    "loss_trace": [
+      [
+        0,
+        0.000695,
+        0.0023
+      ],
+      [
+        14,
+        9.5e-05,
+        0.0004
+      ],
+      [
+        29,
+        5.4e-05,
+        0.0001
+      ],
+      [
+        44,
+        4.4e-05,
+        0.0001
+      ],
+      [
+        59,
+        4.1e-05,
+        0.0
+      ]
+    ],
+    "peak_vram_mb": 4512.5
+  },
+  {
+    "name": "refresh_R5_hga_only",
+    "refresh_every": 5,
+    "mode": "hga",
+    "n_steps": 60,
+    "refresh_count": 12,
+    "wall_s": 92.59,
+    "mean_step_ms": 1425.8,
+    "init_mse_train": 0.000118,
+    "final_mse_train": 4e-06,
+    "mse_reduction_pct": 96.39,
+    "init_mse_val75s": 0.000126,
+    "final_mse_val75s": 6e-06,
+    "init_r_train": 0.9009,
+    "final_r_train": 0.9824,
+    "init_r_val75s": 0.816,
+    "final_r_val75s": 0.936,
+    "conn_recovery_r": 0.0527,
+    "loss_trace": [
+      [
+        0,
+        0.00012,
+        0.0001
+      ],
+      [
+        14,
+        1.3e-05,
+        0.0
+      ],
+      [
+        29,
+        8e-06,
+        0.0
+      ],
+      [
+        44,
+        6e-06,
+        0.0
+      ],
+      [
+        59,
+        6e-06,
+        0.0
+      ]
+    ],
+    "peak_vram_mb": 4512.5
+  }
+]

@@ -1,0 +1,452 @@
+[
+  {
+    "name": "joint_full",
+    "task_ids": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "precision_mode": "dual",
+    "use_error_port": true,
+    "max_lag": 3,
+    "n_steps": 350,
+    "wall_s": 55.7,
+    "step_median_ms": 73.27,
+    "loss_trace": [
+      [
+        0,
+        1.4606,
+        1.249
+      ],
+      [
+        69,
+        0.9474,
+        0.427
+      ],
+      [
+        139,
+        0.9304,
+        7.191
+      ],
+      [
+        209,
+        0.9613,
+        0.374
+      ],
+      [
+        279,
+        0.9187,
+        0.056
+      ],
+      [
+        349,
+        0.9425,
+        0.154
+      ]
+    ],
+    "per_task": {
+      "vis_search": {
+        "auroc": 0.5423,
+        "p_pos": 0.5089,
+        "p_neg": 0.5073,
+        "gap": 0.0016
+      },
+      "vis_oddball": {
+        "auroc": 0.486,
+        "p_pos": 0.5043,
+        "p_neg": 0.5045,
+        "gap": -0.0003
+      },
+      "aud_oddball": {
+        "auroc": 0.5485,
+        "p_pos": 0.5069,
+        "p_neg": 0.5061,
+        "gap": 0.0008
+      },
+      "vis_2back": {
+        "auroc": 0.5706,
+        "p_pos": 0.5059,
+        "p_neg": 0.5047,
+        "gap": 0.0012,
+        "p_lure": 0.504,
+        "p_foil": 0.505,
+        "target_minus_lure": 0.0019,
+        "auroc_tgt_vs_lure": 0.599
+      }
+    },
+    "peak_vram_mb": 1651.9
+  },
+  {
+    "name": "joint_no_prec",
+    "task_ids": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "precision_mode": "none",
+    "use_error_port": true,
+    "max_lag": 3,
+    "n_steps": 350,
+    "wall_s": 42.92,
+    "step_median_ms": 69.58,
+    "loss_trace": [
+      [
+        0,
+        1.477,
+        2.74
+      ],
+      [
+        69,
+        0.946,
+        151.921
+      ],
+      [
+        139,
+        0.9283,
+        0.331
+      ],
+      [
+        209,
+        0.9705,
+        0.392
+      ],
+      [
+        279,
+        0.9248,
+        0.146
+      ],
+      [
+        349,
+        0.9323,
+        0.193
+      ]
+    ],
+    "per_task": {
+      "vis_search": {
+        "auroc": 0.4824,
+        "p_pos": 0.5013,
+        "p_neg": 0.5039,
+        "gap": -0.0025
+      },
+      "vis_oddball": {
+        "auroc": 0.5318,
+        "p_pos": 0.5012,
+        "p_neg": 0.4991,
+        "gap": 0.002
+      },
+      "aud_oddball": {
+        "auroc": 0.662,
+        "p_pos": 0.517,
+        "p_neg": 0.508,
+        "gap": 0.009
+      },
+      "vis_2back": {
+        "auroc": 0.4464,
+        "p_pos": 0.4937,
+        "p_neg": 0.4984,
+        "gap": -0.0046,
+        "p_lure": 0.4964,
+        "p_foil": 0.4992,
+        "target_minus_lure": -0.0027,
+        "auroc_tgt_vs_lure": 0.5101
+      }
+    },
+    "peak_vram_mb": 1684.5
+  },
+  {
+    "name": "joint_no_err",
+    "task_ids": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "precision_mode": "dual",
+    "use_error_port": false,
+    "max_lag": 3,
+    "n_steps": 350,
+    "wall_s": 43.31,
+    "step_median_ms": 68.63,
+    "loss_trace": [
+      [
+        0,
+        1.4607,
+        30.592
+      ],
+      [
+        69,
+        0.9359,
+        3.073
+      ],
+      [
+        139,
+        0.927,
+        0.123
+      ],
+      [
+        209,
+        0.9741,
+        0.472
+      ],
+      [
+        279,
+        0.9215,
+        0.101
+      ],
+      [
+        349,
+        0.9463,
+        0.164
+      ]
+    ],
+    "per_task": {
+      "vis_search": {
+        "auroc": 0.5281,
+        "p_pos": 0.5081,
+        "p_neg": 0.5073,
+        "gap": 0.0008
+      },
+      "vis_oddball": {
+        "auroc": 0.4341,
+        "p_pos": 0.5021,
+        "p_neg": 0.5041,
+        "gap": -0.002
+      },
+      "aud_oddball": {
+        "auroc": 0.5311,
+        "p_pos": 0.5046,
+        "p_neg": 0.5034,
+        "gap": 0.0011
+      },
+      "vis_2back": {
+        "auroc": 0.523,
+        "p_pos": 0.5029,
+        "p_neg": 0.5025,
+        "gap": 0.0005,
+        "p_lure": 0.4997,
+        "p_foil": 0.5037,
+        "target_minus_lure": 0.0032,
+        "auroc_tgt_vs_lure": 0.6053
+      }
+    },
+    "peak_vram_mb": 1684.5
+  },
+  {
+    "name": "single_vis_search",
+    "task_ids": [
+      0
+    ],
+    "precision_mode": "dual",
+    "use_error_port": true,
+    "max_lag": 3,
+    "n_steps": 350,
+    "wall_s": 45.55,
+    "step_median_ms": 74.17,
+    "loss_trace": [
+      [
+        0,
+        1.5673,
+        1.171
+      ],
+      [
+        69,
+        0.9604,
+        0.369
+      ],
+      [
+        139,
+        0.9601,
+        0.413
+      ],
+      [
+        209,
+        0.8744,
+        0.305
+      ],
+      [
+        279,
+        0.6019,
+        1.218
+      ],
+      [
+        349,
+        0.4952,
+        2.536
+      ]
+    ],
+    "per_task": {
+      "vis_search": {
+        "auroc": 0.995,
+        "p_pos": 0.7235,
+        "p_neg": 0.3222,
+        "gap": 0.4013
+      }
+    },
+    "peak_vram_mb": 1684.5
+  },
+  {
+    "name": "single_vis_oddball",
+    "task_ids": [
+      1
+    ],
+    "precision_mode": "dual",
+    "use_error_port": true,
+    "max_lag": 3,
+    "n_steps": 350,
+    "wall_s": 44.65,
+    "step_median_ms": 74.14,
+    "loss_trace": [
+      [
+        0,
+        1.5116,
+        277.807
+      ],
+      [
+        69,
+        0.9617,
+        0.474
+      ],
+      [
+        139,
+        0.9389,
+        0.179
+      ],
+      [
+        209,
+        0.9227,
+        0.185
+      ],
+      [
+        279,
+        0.8967,
+        0.447
+      ],
+      [
+        349,
+        0.9301,
+        0.7
+      ]
+    ],
+    "per_task": {
+      "vis_oddball": {
+        "auroc": 0.7414,
+        "p_pos": 0.5305,
+        "p_neg": 0.5125,
+        "gap": 0.018
+      }
+    },
+    "peak_vram_mb": 1684.5
+  },
+  {
+    "name": "single_aud_oddball",
+    "task_ids": [
+      2
+    ],
+    "precision_mode": "dual",
+    "use_error_port": true,
+    "max_lag": 3,
+    "n_steps": 350,
+    "wall_s": 43.55,
+    "step_median_ms": 74.22,
+    "loss_trace": [
+      [
+        0,
+        1.5112,
+        3.765
+      ],
+      [
+        69,
+        0.9558,
+        0.412
+      ],
+      [
+        139,
+        0.9279,
+        0.194
+      ],
+      [
+        209,
+        0.5933,
+        0.835
+      ],
+      [
+        279,
+        0.4404,
+        29.147
+      ],
+      [
+        349,
+        0.3718,
+        0.364
+      ]
+    ],
+    "per_task": {
+      "aud_oddball": {
+        "auroc": 0.9945,
+        "p_pos": 0.8563,
+        "p_neg": 0.2123,
+        "gap": 0.6439
+      }
+    },
+    "peak_vram_mb": 1684.5
+  },
+  {
+    "name": "single_vis_2back",
+    "task_ids": [
+      3
+    ],
+    "precision_mode": "dual",
+    "use_error_port": true,
+    "max_lag": 3,
+    "n_steps": 350,
+    "wall_s": 44.95,
+    "step_median_ms": 74.26,
+    "loss_trace": [
+      [
+        0,
+        1.4253,
+        0.772
+      ],
+      [
+        69,
+        0.9329,
+        0.214
+      ],
+      [
+        139,
+        0.915,
+        0.628
+      ],
+      [
+        209,
+        0.9369,
+        0.112
+      ],
+      [
+        279,
+        0.9355,
+        0.194
+      ],
+      [
+        349,
+        0.9044,
+        0.282
+      ]
+    ],
+    "per_task": {
+      "vis_2back": {
+        "auroc": 0.5957,
+        "p_pos": 0.5074,
+        "p_neg": 0.4973,
+        "gap": 0.0101,
+        "p_lure": 0.4897,
+        "p_foil": 0.5007,
+        "target_minus_lure": 0.0176,
+        "auroc_tgt_vs_lure": 0.657
+      }
+    },
+    "peak_vram_mb": 1684.5
+  }
+]
