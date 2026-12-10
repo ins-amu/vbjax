@@ -40,8 +40,11 @@ def main():
     ap.add_argument("--w-3500", type=float, default=1.0)
     ap.add_argument("--w-seeg-speech", type=float, default=1.0)
     ap.add_argument("--w-seeg-music", type=float, default=1.0)
+    ap.add_argument("--w-lex-pred", type=float, default=0.0)
+    ap.add_argument("--w-music-pred", type=float, default=0.0)
     ap.add_argument("--untied-regions", action="store_true")
     ap.add_argument("--region-rank", type=int, default=0)
+    ap.add_argument("--region-basis-mode", default="free", choices=["free", "harmonic", "harmonic_learn"])
     ap.add_argument("--basis-l2", type=float, default=1e-3)
     ap.add_argument("--connectome-mode", default="real", choices=["real", "zero", "shuffled"])
     ap.add_argument("--precision-mode", default="dual", choices=["dual", "none"])
@@ -75,8 +78,11 @@ def main():
         w_3500=args.w_3500,
         w_seeg_speech=args.w_seeg_speech,
         w_seeg_music=args.w_seeg_music,
+        w_lex_pred=args.w_lex_pred,
+        w_music_pred=args.w_music_pred,
         tie_regions=not args.untied_regions,
         region_rank=args.region_rank,
+        region_basis_mode=args.region_basis_mode,
         basis_l2=args.basis_l2,
         connectome_mode=args.connectome_mode,
         precision_mode=args.precision_mode,

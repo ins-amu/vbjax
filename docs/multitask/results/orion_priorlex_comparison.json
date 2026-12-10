@@ -1,0 +1,152 @@
+{
+  "n_words": 1344,
+  "models": {
+    "emp16_hga": {
+      "n_sig": 8,
+      "n_low_omega": 4,
+      "n_mid_omega": 3,
+      "n_high_omega": 1,
+      "mean_dist_a1_low": 30.7,
+      "mean_dist_a1_high": 64.9,
+      "high_omega_parcels": [
+        "[89] 17Networks_RH_DefaultA_PFCd_1"
+      ],
+      "pre_mi_sens_disp": 0.00686,
+      "pre_mi_assoc_str": 0.00052,
+      "ctrl_assoc_pre_r_str": -0.0273,
+      "ctrl_assoc_late_r_str": 0.0401,
+      "ctrl_assoc_late_r_surp": 0.0498,
+      "ctrl_sens_late_r_surp": 0.147,
+      "ustr_assoc_ctrl": {},
+      "quad_sens_delta": 0.27278,
+      "quad_assoc_delta": -0.01921,
+      "quad_sens_dend_delta": null,
+      "quad_assoc_dend_delta": null,
+      "pid_sens_syn_max": 0.00203,
+      "pid_sens_syn_t_ms": 575.0,
+      "pid_assoc_syn_max": 0.00113,
+      "pid_assoc_syn_t_ms": 300.0,
+      "fit_bu_max": 0.00073,
+      "fit_td_max": 0.00127,
+      "fit_td_preword_max": 0.00116,
+      "fit_td_preword_mean": 0.00018
+    },
+    "harm10_fast16_dual": {
+      "n_sig": 54,
+      "n_low_omega": 36,
+      "n_mid_omega": 18,
+      "n_high_omega": 0,
+      "mean_dist_a1_low": 41.4,
+      "mean_dist_a1_high": null,
+      "high_omega_parcels": [],
+      "pre_mi_sens_disp": 0.02811,
+      "pre_mi_assoc_str": 0.00442,
+      "ctrl_assoc_pre_r_str": -0.0463,
+      "ctrl_assoc_late_r_str": -0.0193,
+      "ctrl_assoc_late_r_surp": 0.0103,
+      "ctrl_sens_late_r_surp": 0.1165,
+      "ustr_assoc_ctrl": {
+        "pre": {
+          "r_disp": -0.02,
+          "r_str": 0.0209,
+          "r_surp": 0.0256
+        },
+        "late": {
+          "r_disp": -0.0359,
+          "r_str": 0.0356,
+          "r_surp": 0.0276
+        }
+      },
+      "quad_sens_delta": 0.06466,
+      "quad_assoc_delta": 0.00264,
+      "quad_sens_dend_delta": 0.01428,
+      "quad_assoc_dend_delta": 0.00088,
+      "pid_sens_syn_max": 0.00526,
+      "pid_sens_syn_t_ms": 200.0,
+      "pid_assoc_syn_max": 0.00125,
+      "pid_assoc_syn_t_ms": 175.0,
+      "fit_bu_max": 0.00576,
+      "fit_td_max": 0.00062,
+      "fit_td_preword_max": 0.00043,
+      "fit_td_preword_mean": 4e-05
+    },
+    "harm10_priorlex_dual": {
+      "n_sig": 91,
+      "n_low_omega": 79,
+      "n_mid_omega": 12,
+      "n_high_omega": 0,
+      "mean_dist_a1_low": 53.7,
+      "mean_dist_a1_high": null,
+      "high_omega_parcels": [],
+      "pre_mi_sens_disp": 0.03037,
+      "pre_mi_assoc_str": 0.00386,
+      "ctrl_assoc_pre_r_str": -0.0479,
+      "ctrl_assoc_late_r_str": 0.0026,
+      "ctrl_assoc_late_r_surp": 0.0097,
+      "ctrl_sens_late_r_surp": 0.1037,
+      "ustr_assoc_ctrl": {
+        "pre": {
+          "r_disp": 0.0405,
+          "r_str": 0.0036,
+          "r_surp": 0.0276
+        },
+        "late": {
+          "r_disp": 0.0124,
+          "r_str": -0.0085,
+          "r_surp": -0.0081
+        }
+      },
+      "quad_sens_delta": 0.06808,
+      "quad_assoc_delta": 0.00394,
+      "quad_sens_dend_delta": 0.01587,
+      "quad_assoc_dend_delta": 0.00253,
+      "pid_sens_syn_max": 0.01059,
+      "pid_sens_syn_t_ms": 200.0,
+      "pid_assoc_syn_max": 0.00214,
+      "pid_assoc_syn_t_ms": 175.0,
+      "fit_bu_max": 0.00319,
+      "fit_td_max": 0.00102,
+      "fit_td_preword_max": 0.00018,
+      "fit_td_preword_mean": 1e-05
+    },
+    "harm10_priorlex_none": {
+      "n_sig": 49,
+      "n_low_omega": 30,
+      "n_mid_omega": 19,
+      "n_high_omega": 0,
+      "mean_dist_a1_low": 38.4,
+      "mean_dist_a1_high": null,
+      "high_omega_parcels": [],
+      "pre_mi_sens_disp": 0.02051,
+      "pre_mi_assoc_str": 0.0018,
+      "ctrl_assoc_pre_r_str": -0.023,
+      "ctrl_assoc_late_r_str": -0.0427,
+      "ctrl_assoc_late_r_surp": -0.02,
+      "ctrl_sens_late_r_surp": 0.1022,
+      "ustr_assoc_ctrl": {
+        "pre": {
+          "r_disp": -0.0659,
+          "r_str": -0.024,
+          "r_surp": -0.0213
+        },
+        "late": {
+          "r_disp": -0.0136,
+          "r_str": 0.0171,
+          "r_surp": 0.0116
+        }
+      },
+      "quad_sens_delta": 0.07493,
+      "quad_assoc_delta": -0.00013,
+      "quad_sens_dend_delta": 0.02945,
+      "quad_assoc_dend_delta": 0.00051,
+      "pid_sens_syn_max": 0.00601,
+      "pid_sens_syn_t_ms": 200.0,
+      "pid_assoc_syn_max": 0.00269,
+      "pid_assoc_syn_t_ms": 175.0,
+      "fit_bu_max": 0.00406,
+      "fit_td_max": 0.00111,
+      "fit_td_preword_max": 0.00062,
+      "fit_td_preword_mean": 3e-05
+    }
+  }
+}

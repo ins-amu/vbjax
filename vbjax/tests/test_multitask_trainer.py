@@ -6,6 +6,8 @@ import numpy as onp
 
 from vbjax.app.multitask.trainer import (
     MultiTaskTrainerConfig,
+    apply_connectome_mode,
+    compute_connectome_harmonics,
     load_multitask_checkpoint,
     save_multitask_checkpoint,
     train_multitask,
@@ -170,4 +172,98 @@ def test_lowrank_region_sharing_trainer_and_checkpoint_roundtrip(tmp_path):
     assert params_l.lowrank is not None
     assert float(jnp.max(jnp.abs(static.W_K - static_l["W_K"]))) == 0.0
     for a, b in zip(jax.tree_util.tree_leaves(params), jax.tree_util.tree_leaves(params_l)):
+        assert float(jnp.max(jnp.abs(a - b))) == 0.0
+
+
+def test_connectome_harmonic_basis_freezes_embed_and_respects_sc(tmp_path):
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=12, epoch_steps=40, n_audio_feats=16)
+    h_real = compute_connectome_harmonics(anatomy["c_anat"], rank=4)
+    c_shuf, _ = apply_connectome_mode(anatomy["c_anat"], anatomy["lengths"], "shuffled", seed=42)
+    h_shuf = compute_connectome_harmonics(c_shuf, rank=4)
+    # Orthogonal and unit-row-norm scaled: H^T H == (N / R) * I_R
+    gram = onp.asarray(h_real.T @ h_real) * (4.0 / 12.0)
+    assert onp.allclose(gram, onp.eye(4), atol=1e-4)
+    assert float(jnp.max(jnp.abs(h_real - h_shuf))) > 0.1
+
+    cfg = MultiTaskTrainerConfig(
+        d_model=24,
+        n_heads=4,
+        d_k=8,
+        tie_regions=True,
+        region_rank=4,
+        region_basis_mode="harmonic",
+        basis_l2=1e-3,
+        use_tribe_features=False,
+        include_seeg_music=True,
+        n_steps=4,
+        warmup_steps=2,
+        batch_openneuro=4,
+        batch_seeg=3,
+        seeg_checkpoint_block=10,
+        seeg_warmup_steps=5,
+        eval_every=2,
+        matmul_precision="float32",
+    )
+    params, static, report = train_multitask(cfg, anatomy, openneuro, seeg, verbose=False)
+    assert params.lowrank is not None
+    # Harmonic basis must stay strictly bit-for-bit frozen across optimization & weight decay
+    assert onp.array_equal(onp.asarray(params.lowrank.region_embed), onp.asarray(h_real))
+    for leaf in jax.tree_util.tree_leaves(params):
+        assert jnp.all(jnp.isfinite(leaf))
+
+    ckpt_path = str(tmp_path / "mt_harm4_ckpt.npz")
+    save_multitask_checkpoint(ckpt_path, params, cfg, report, static=static)
+    params_l, cfg_l, _, _ = load_multitask_checkpoint(ckpt_path)
+    assert cfg_l.region_basis_mode == "harmonic"
+    assert onp.array_equal(onp.asarray(params_l.lowrank.region_embed), onp.asarray(h_real))
+
+
+def test_predictive_nextword_and_music_chroma_heads(tmp_path):
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=12, epoch_steps=40, n_audio_feats=32)
+    rng = onp.random.default_rng(19)
+    # Add synthetic next-word (16-dim) and next-chroma (12-dim) predictive targets + masks
+    for split, n_ep in [("train", 6), ("val", 3)]:
+        t_sp = rng.normal(0.0, 1.0, size=(n_ep, 40, 16)).astype(onp.float32)
+        t_sp /= onp.linalg.norm(t_sp, axis=-1, keepdims=True) + 1e-6
+        m_sp = (rng.uniform(0.0, 1.0, size=(n_ep, 40)) < 0.25).astype(onp.float32)
+        seeg[f"speech_nextword_tgt_{split}"] = t_sp
+        seeg[f"speech_nextword_mask_{split}"] = m_sp
+        t_mu = rng.normal(0.0, 1.0, size=(n_ep, 40, 12)).astype(onp.float32)
+        t_mu /= onp.linalg.norm(t_mu, axis=-1, keepdims=True) + 1e-6
+        seeg[f"music_nextchroma_tgt_{split}"] = t_mu
+        seeg[f"music_nextchroma_mask_{split}"] = onp.ones((n_ep, 40), dtype=onp.float32)
+
+    cfg = MultiTaskTrainerConfig(
+        d_model=24,
+        n_heads=4,
+        d_k=8,
+        tie_regions=True,
+        region_rank=4,
+        region_basis_mode="harmonic",
+        use_tribe_features=True,
+        include_seeg_music=True,
+        w_lex_pred=0.5,
+        w_music_pred=0.3,
+        n_steps=4,
+        warmup_steps=2,
+        batch_openneuro=4,
+        batch_seeg=3,
+        seeg_checkpoint_block=10,
+        seeg_warmup_steps=5,
+        eval_every=2,
+        matmul_precision="float32",
+    )
+    params, static, report = train_multitask(cfg, anatomy, openneuro, seeg, verbose=False)
+    assert params.pred_head is not None
+    assert "val_nextword_cos" in report["final_eval"]["seeg_speech_val"]
+    assert "val_nextchroma_cos" in report["final_eval"]["seeg_music_val"]
+    for leaf in jax.tree_util.tree_leaves(params):
+        assert jnp.all(jnp.isfinite(leaf))
+
+    ckpt_path = str(tmp_path / "mt_pred_ckpt.npz")
+    save_multitask_checkpoint(ckpt_path, params, cfg, report, static=static)
+    params_l, cfg_l, _, _ = load_multitask_checkpoint(ckpt_path)
+    assert cfg_l.w_lex_pred == 0.5 and cfg_l.w_music_pred == 0.3
+    assert params_l.pred_head is not None
+    for a, b in zip(jax.tree_util.tree_leaves(params.pred_head), jax.tree_util.tree_leaves(params_l.pred_head)):
         assert float(jnp.max(jnp.abs(a - b))) == 0.0

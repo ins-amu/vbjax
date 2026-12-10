@@ -1,0 +1,142 @@
+{
+  "ckpt": "joint_5task_harm10_real_ckpt.npz",
+  "batch_size": 64,
+  "noise_levels": {
+    "0.0": {
+      "intact": {
+        "d116_auroc": 0.9992,
+        "d116_p300": 0.4389,
+        "d116_fa": 0.0029,
+        "d148_auroc": 0.9602,
+        "d148_tgt_vs_lure": 0.9368,
+        "d148_lure_fa": 0.4792,
+        "d3500_auroc": 0.9328,
+        "d3500_conj_auroc": 0.8772,
+        "d3500_absent_fa": 0.1538
+      },
+      "lesion_sens_hard": {
+        "d116_auroc": 0.7838,
+        "d116_p300": 0.5829,
+        "d116_fa": 0.8426,
+        "d148_auroc": 0.5586,
+        "d148_tgt_vs_lure": 0.3885,
+        "d148_lure_fa": 0.1354,
+        "d3500_auroc": 0.5593,
+        "d3500_conj_auroc": 0.5097,
+        "d3500_absent_fa": 0.0577
+      },
+      "lesion_assoc_hard": {
+        "d116_auroc": 0.9839,
+        "d116_p300": 0.4444,
+        "d116_fa": 0.1399,
+        "d148_auroc": 0.8223,
+        "d148_tgt_vs_lure": 0.6053,
+        "d148_lure_fa": 0.5417,
+        "d3500_auroc": 0.8659,
+        "d3500_conj_auroc": 0.8008,
+        "d3500_absent_fa": 0.149
+      },
+      "lesion_sens_dyn": {
+        "d116_auroc": 0.9979,
+        "d116_p300": 0.4397,
+        "d116_fa": 0.0117,
+        "d148_auroc": 0.9046,
+        "d148_tgt_vs_lure": 0.7787,
+        "d148_lure_fa": 0.5729,
+        "d3500_auroc": 0.931,
+        "d3500_conj_auroc": 0.8691,
+        "d3500_absent_fa": 0.1202
+      },
+      "lesion_assoc_dyn": {
+        "d116_auroc": 0.9829,
+        "d116_p300": 0.4423,
+        "d116_fa": 0.1254,
+        "d148_auroc": 0.8261,
+        "d148_tgt_vs_lure": 0.617,
+        "d148_lure_fa": 0.5521,
+        "d3500_auroc": 0.8595,
+        "d3500_conj_auroc": 0.7951,
+        "d3500_absent_fa": 0.149
+      },
+      "lesion_both": {
+        "d116_auroc": 0.7972,
+        "d116_p300": 0.5419,
+        "d116_fa": 0.8717,
+        "d148_auroc": 0.523,
+        "d148_tgt_vs_lure": 0.4476,
+        "d148_lure_fa": 0.125,
+        "d3500_auroc": 0.5279,
+        "d3500_conj_auroc": 0.515,
+        "d3500_absent_fa": 0.149
+      }
+    },
+    "0.25": {
+      "intact": {
+        "d116_auroc": 0.9591,
+        "d116_p300": 0.4365,
+        "d116_fa": 0.0583,
+        "d148_auroc": 0.8213,
+        "d148_tgt_vs_lure": 0.7915,
+        "d148_lure_fa": 0.5833,
+        "d3500_auroc": 0.8801,
+        "d3500_conj_auroc": 0.7765,
+        "d3500_absent_fa": 0.3221
+      },
+      "lesion_sens_hard": {
+        "d116_auroc": 0.7727,
+        "d116_p300": 0.5237,
+        "d116_fa": 0.6414,
+        "d148_auroc": 0.585,
+        "d148_tgt_vs_lure": 0.3857,
+        "d148_lure_fa": 0.375,
+        "d3500_auroc": 0.6835,
+        "d3500_conj_auroc": 0.6202,
+        "d3500_absent_fa": 0.1106
+      },
+      "lesion_assoc_hard": {
+        "d116_auroc": 0.9032,
+        "d116_p300": 0.4714,
+        "d116_fa": 0.3265,
+        "d148_auroc": 0.833,
+        "d148_tgt_vs_lure": 0.7083,
+        "d148_lure_fa": 0.5312,
+        "d3500_auroc": 0.8514,
+        "d3500_conj_auroc": 0.7525,
+        "d3500_absent_fa": 0.1971
+      },
+      "lesion_sens_dyn": {
+        "d116_auroc": 0.9532,
+        "d116_p300": 0.4431,
+        "d116_fa": 0.1166,
+        "d148_auroc": 0.8931,
+        "d148_tgt_vs_lure": 0.8729,
+        "d148_lure_fa": 0.4688,
+        "d3500_auroc": 0.8948,
+        "d3500_conj_auroc": 0.8088,
+        "d3500_absent_fa": 0.226
+      },
+      "lesion_assoc_dyn": {
+        "d116_auroc": 0.8796,
+        "d116_p300": 0.4699,
+        "d116_fa": 0.3003,
+        "d148_auroc": 0.836,
+        "d148_tgt_vs_lure": 0.7095,
+        "d148_lure_fa": 0.4167,
+        "d3500_auroc": 0.8248,
+        "d3500_conj_auroc": 0.7285,
+        "d3500_absent_fa": 0.2548
+      },
+      "lesion_both": {
+        "d116_auroc": 0.7397,
+        "d116_p300": 0.5036,
+        "d116_fa": 0.6327,
+        "d148_auroc": 0.5875,
+        "d148_tgt_vs_lure": 0.3981,
+        "d148_lure_fa": 0.2292,
+        "d3500_auroc": 0.5615,
+        "d3500_conj_auroc": 0.5354,
+        "d3500_absent_fa": 0.1923
+      }
+    }
+  }
+}

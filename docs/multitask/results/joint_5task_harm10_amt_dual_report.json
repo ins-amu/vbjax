@@ -1,0 +1,165 @@
+{
+  "config": {
+    "d_model": 64,
+    "n_heads": 8,
+    "d_k": 16,
+    "dt_ms": 25.0,
+    "v_c": 3.0,
+    "coupling_g": 0.85,
+    "tau_adapt_ms": 150.0,
+    "use_error_port": true,
+    "precision_mode": "dual",
+    "shared_kv_basis": true,
+    "tie_regions": true,
+    "region_rank": 10,
+    "region_basis_mode": "harmonic",
+    "basis_l2": 0.001,
+    "connectome_mode": "real",
+    "supervise_openneuro_brain": true,
+    "use_tribe_features": true,
+    "include_seeg_music": true,
+    "n_steps": 400,
+    "lr_max": 0.0025,
+    "lr_min": 0.00025,
+    "warmup_steps": 25,
+    "weight_decay": 0.0001,
+    "clip_norm": 1.5,
+    "matmul_precision": "tensorfloat32",
+    "seed": 42,
+    "balanced_grad": true,
+    "w_116": 1.0,
+    "w_148": 1.0,
+    "w_3500": 1.0,
+    "w_seeg_speech": 1.0,
+    "w_seeg_music": 1.0,
+    "w_lex_pred": 0.6,
+    "w_music_pred": 0.4,
+    "batch_openneuro": 12,
+    "batch_seeg": 8,
+    "seeg_checkpoint_block": 20,
+    "seeg_warmup_steps": 20,
+    "eval_every": 100
+  },
+  "param_counts": {
+    "core": 46214,
+    "lowrank": 297120,
+    "seeg_monitor": 2249,
+    "pred_head": 2080,
+    "total": 347663
+  },
+  "device": "cuda:0",
+  "max_lag": 3,
+  "wall_s": 298.92,
+  "step_median_ms": 535.0,
+  "peak_vram_mb": 3311.1,
+  "loss_trace": [
+    {
+      "step": 0,
+      "l116": 2.8425,
+      "l148": 1.9434,
+      "l3500": 1.8513,
+      "lspeech": 2.752,
+      "lmusic": 2.3964,
+      "gnorm": 1.0
+    },
+    {
+      "step": 99,
+      "l116": 1.6212,
+      "l148": 1.6486,
+      "l3500": 1.0618,
+      "lspeech": 2.5695,
+      "lmusic": 2.2385,
+      "gnorm": 1.0
+    },
+    {
+      "step": 199,
+      "l116": 1.1728,
+      "l148": 1.1423,
+      "l3500": 1.04,
+      "lspeech": 2.4391,
+      "lmusic": 2.1594,
+      "gnorm": 1.0
+    },
+    {
+      "step": 299,
+      "l116": 0.2577,
+      "l148": 0.8464,
+      "l3500": 0.6581,
+      "lspeech": 2.3702,
+      "lmusic": 2.1446,
+      "gnorm": 1.0
+    },
+    {
+      "step": 399,
+      "l116": 0.2217,
+      "l148": 0.7637,
+      "l3500": 0.5616,
+      "lspeech": 2.2618,
+      "lmusic": 2.1262,
+      "gnorm": 1.0
+    }
+  ],
+  "final_eval": {
+    "ds000116_test": {
+      "beh_auroc": 1.0,
+      "train_glm_tgt_std_cos": 0.9804,
+      "test_glm_tgt_std_cos": 0.8382,
+      "test_p300_topo_cos": 0.4433,
+      "test_fc_r": 0.7337
+    },
+    "ds000148_test": {
+      "beh_auroc": 0.8445,
+      "beh_tgt_vs_lure_auroc": 0.5996,
+      "test_glm_tgt_dist_cos": 0.8035,
+      "test_glm_lure_dist_cos": 0.8563,
+      "test_fc_r": 0.6491
+    },
+    "ds003500_test": {
+      "beh_auroc": 0.9315,
+      "train_glm_arr_sng_cos": 0.9628,
+      "test_glm_arr_sng_cos": 0.9267,
+      "test_glm_conj_feat_cos": -0.3188,
+      "test_fc_r": 0.7105
+    },
+    "seeg_speech_val": {
+      "val_r_cov_unseen": 0.035,
+      "val_r_cov_traincohort": 0.0367,
+      "val_r_top10_tr_unseen": 0.2079,
+      "val_r_nonaud_unseen": 0.0072,
+      "val_r_aud_temp_unseen": 0.1442,
+      "true_val_ceiling_top10_tr": 0.1759,
+      "true_val_ceiling_cov": 0.0336,
+      "val_mse_unseen": 0.8733,
+      "sim_dynamics": {
+        "tau_1e_s": 0.125,
+        "diff_norm_std": 0.3973
+      },
+      "val_nextword_cos": 0.1674
+    },
+    "seeg_music_val": {
+      "val_r_cov_unseen": 0.0156,
+      "val_r_cov_traincohort": 0.0178,
+      "val_r_top10_tr_unseen": 0.0934,
+      "val_r_nonaud_unseen": 0.0031,
+      "val_r_aud_temp_unseen": 0.056,
+      "true_val_ceiling_top10_tr": 0.1204,
+      "true_val_ceiling_cov": 0.0287,
+      "val_mse_unseen": 0.8357,
+      "sim_dynamics": {
+        "tau_1e_s": 0.15,
+        "diff_norm_std": 0.4062
+      },
+      "val_nextchroma_cos": 0.0778
+    },
+    "seeg_rest_val": {
+      "sim_dynamics": {
+        "tau_1e_s": 0.025,
+        "diff_norm_std": 1.3014
+      },
+      "emp_dynamics": {
+        "tau_1e_s": 0.05,
+        "diff_norm_std": 0.8352
+      }
+    }
+  }
+}
