@@ -1157,15 +1157,28 @@ def train_multitask(
     ras_17 = anatomy["ras_17"]
     n_regions = int(c_anat.shape[0])
 
-    open_dev = {k: jnp.asarray(v, dtype=jnp.float32) for k, v in openneuro_npz.items()}
+    data_metadata: Dict[str, Any] = {}
+    open_dev: Dict[str, jax.Array] = {}
+    for k, v in openneuro_npz.items():
+        arr = onp.asarray(v)
+        if arr.dtype.kind in ("U", "S", "O"):
+            data_metadata[k] = arr.item() if arr.ndim == 0 else arr.tolist()
+        else:
+            open_dev[k] = jnp.asarray(arr, dtype=jnp.float32)
 
     # Slice stimulus features (16 fast vs 32 fast+TRIBE) consistently across all sEEG conditions
     seeg_proc: Dict[str, onp.ndarray] = {}
     for k, v in seeg_npz.items():
+        arr = onp.asarray(v)
+        if arr.dtype.kind in ("U", "S", "O"):
+            data_metadata[k] = arr.item() if arr.ndim == 0 else arr.tolist()
+            continue
+        if k.startswith("music_pred_") and arr.ndim == 0:
+            data_metadata[k] = arr.item()
         if k.endswith("_stim_train") or k.endswith("_stim_val"):
-            seeg_proc[k] = _slice_stim_features(onp.asarray(v), cfg.use_tribe_features)
+            seeg_proc[k] = _slice_stim_features(arr, cfg.use_tribe_features)
         else:
-            seeg_proc[k] = onp.asarray(v)
+            seeg_proc[k] = arr
 
     seeg_dev = {
         k: jnp.asarray(
@@ -1701,6 +1714,8 @@ def train_multitask(
         "loss_trace": loss_trace,
         "final_eval": final_eval,
     }
+    if data_metadata:
+        report["data_metadata"] = data_metadata
     return params, static, report
 
 

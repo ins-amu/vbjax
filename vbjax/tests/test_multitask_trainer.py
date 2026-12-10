@@ -516,3 +516,30 @@ def test_seeg_dynamical_summary_empty_coverage_is_finite():
     assert _compute_dynamical_summary(onp.zeros((4, 2, 3)), onp.zeros(3, bool)) == {
         "tau_1e_s": 0.0, "diff_norm_std": 0.0,
     }
+
+
+def test_trainer_handles_v3_npz_string_and_scalar_metadata():
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=8, epoch_steps=20, n_audio_feats=32)
+    rng = onp.random.default_rng(123)
+    seeg["music_nextchroma_tgt_train"] = rng.normal(size=(6, 20, 16)).astype(onp.float32)
+    seeg["music_nextchroma_mask_train"] = onp.ones((6, 20), dtype=onp.float32)
+    seeg["music_nextchroma_tgt_val"] = rng.normal(size=(3, 20, 16)).astype(onp.float32)
+    seeg["music_nextchroma_mask_val"] = onp.ones((3, 20), dtype=onp.float32)
+    seeg["music_pred_target_desc"] = onp.array("musicgen_small_16pc_codebook_lead100ms_4bins_purged")
+    seeg["music_pred_horizon_bins"] = onp.array(4, dtype=onp.int32)
+    seeg["music_pred_dim"] = onp.array(16, dtype=onp.int32)
+    seeg["music_pred_boundary_purged"] = onp.array(True, dtype=onp.bool_)
+
+    cfg = MultiTaskTrainerConfig(
+        d_model=12, n_heads=2, d_k=4, n_steps=1, warmup_steps=1,
+        batch_openneuro=2, batch_seeg=2, seeg_checkpoint_block=10,
+        seeg_warmup_steps=4, w_music_pred=0.5, eval_every=1, matmul_precision="float32",
+    )
+    _, _, report = train_multitask(cfg, anatomy, openneuro, seeg, verbose=False)
+    meta = report["data_metadata"]
+    assert meta["music_pred_target_desc"] == "musicgen_small_16pc_codebook_lead100ms_4bins_purged"
+    assert meta["music_pred_horizon_bins"] == 4
+    assert meta["music_pred_dim"] == 16
+    assert meta["music_pred_boundary_purged"] is True
+    assert "val_nextchroma_cos" in report["final_eval"]["seeg_music_val"]
+
