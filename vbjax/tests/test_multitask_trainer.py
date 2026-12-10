@@ -133,3 +133,41 @@ def test_unified_tied_trainer_3cond_seeg_and_static_checkpoint_roundtrip(tmp_pat
     assert float(jnp.max(jnp.abs(static.W_V - static_l["W_V"]))) == 0.0
     for a, b in zip(jax.tree_util.tree_leaves(params), jax.tree_util.tree_leaves(params_l)):
         assert float(jnp.max(jnp.abs(a - b))) == 0.0
+
+
+def test_lowrank_region_sharing_trainer_and_checkpoint_roundtrip(tmp_path):
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=12, epoch_steps=40, n_audio_feats=16)
+    cfg = MultiTaskTrainerConfig(
+        d_model=24,
+        n_heads=4,
+        d_k=8,
+        tie_regions=True,
+        region_rank=3,
+        basis_l2=1e-3,
+        use_tribe_features=False,
+        include_seeg_music=True,
+        n_steps=4,
+        warmup_steps=2,
+        batch_openneuro=4,
+        batch_seeg=3,
+        seeg_checkpoint_block=10,
+        seeg_warmup_steps=5,
+        eval_every=2,
+        matmul_precision="float32",
+    )
+    params, static, report = train_multitask(cfg, anatomy, openneuro, seeg, verbose=False)
+    assert params.lowrank is not None
+    assert params.lowrank.region_embed.shape == (12, 3)
+    assert params.lowrank.dW_Q.shape == (3, 4, 24, 8)
+    assert report["param_counts"]["lowrank"] > 0
+    for leaf in jax.tree_util.tree_leaves(params):
+        assert jnp.all(jnp.isfinite(leaf))
+
+    ckpt_path = str(tmp_path / "mt_lr3_ckpt.npz")
+    save_multitask_checkpoint(ckpt_path, params, cfg, report, static=static)
+    params_l, cfg_l, rep_l, static_l = load_multitask_checkpoint(ckpt_path)
+    assert cfg_l.region_rank == 3
+    assert params_l.lowrank is not None
+    assert float(jnp.max(jnp.abs(static.W_K - static_l["W_K"]))) == 0.0
+    for a, b in zip(jax.tree_util.tree_leaves(params), jax.tree_util.tree_leaves(params_l)):
+        assert float(jnp.max(jnp.abs(a - b))) == 0.0

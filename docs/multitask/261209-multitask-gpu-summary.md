@@ -118,3 +118,41 @@ All 7 neural arms below ran with **strictly identical** `400` steps, `lr_max=3.5
 3. **Emergent zero-supervision brain alignment**: `openneuro_only_tied_behonly` hits `+0.563` 34-ch EEG P300 and `+0.711` `Array − Single` fMRI with zero brain supervision and zero shortcuts.
 4. **Capacity–regularization trade-off motivates low-rank region sharing**: `48K` tied generalizes best on sEEG (`0.249 / 0.116`) while `2.99M` untied solves all 3 shortcut-free behavioral tasks (`0.905–1.000`) but overfits sEEG (`0.174 / 0.067`).
 5. **Coarse `2 Hz` TRIBE latents did not help `40 Hz` HGA**: `fast16` beat `fast16 + TRIBE` in both linear TRF and CT-MHSA.
+
+---
+
+## 7. Low-Rank Region Sharing (`region_rank > 0`) & Autocorrelation-Adjusted sEEG Significance
+
+To bridge the `48K` tied vs. `2.99M` untied capacity trade-off, [trainer.py](../../vbjax/app/multitask/trainer.py) now supports low-rank regional specialization:
+$$W[n] = W_{\text{base}} + \sum_{r=1}^{R} A_{n, r}\,\Delta W_r$$
+with `region_embed` $A \in \mathbb{R}^{100 \times R}$ (mode 0 seeded along Yeo-17 cortical hierarchy `h_lvl`) and gentle L2 regularization (`basis_l2=1e-3`). All 6 matched arms (`400` steps, `lr_max=3.5e-3`, `seed=42`, `gnorm=1.0`, `fast16`) ran on Colab L4 (`results/*_r*_report.json`):
+
+| Arm | Params | `sEEG Speech` `top10` / `aud` / `cov` | `sEEG Music` `top10` / `aud` | `ds000116` Beh / GLM / P300 | `ds000148` Beh / Lure / GLM-LD / FC | `ds003500` Beh / Arr-Sng / Conj-Feat / FC |
+|---|---:|---|---|---|---|---|
+| `joint_5task_r4_real` | `166K` | `0.2349` / `0.1666` / `0.0404` | `0.0972` / `0.0535` | `0.990 / 0.793 / 0.433` | `0.848 / 0.675 / 0.884 / 0.684` | `0.921 / 0.932 / -0.379 / 0.726` |
+| **`joint_5task_r6_real`** | **`226K`** | **`0.2283` / `0.1642` / `0.0407`** | **`0.0963` / `0.0644`** | **`1.000 / 0.814 / 0.471`** | **`0.993 / 0.993 / 0.881 / 0.647`** | **`0.960 / 0.941 / -0.314 / 0.702`** |
+| `joint_5task_r6_shuffled_sc` | `226K` | `0.2305` / `0.1617` / `0.0429` | `0.0944` / `0.0455` | `1.000 / 0.832 / 0.479` | `0.998 / 1.000 / 0.868 / 0.573` | `0.962 / 0.935 / -0.583 / 0.680` |
+| `joint_5task_r6_behonly_seeg` | `226K` | `0.2346` / `0.1542` / `0.0358` | `0.1190` / `0.0803` | `0.507 / -0.069 / 0.226` | `0.460 / 0.495 / 0.245 / 0.224` | `0.432 / 0.623 / -0.231 / 0.131` |
+| `openneuro_only_r6` | `226K` | `-0.0018` / `-0.0371` / `-0.0017` | `-0.0201` / `-0.0309` | `1.000 / 0.856 / 0.496` | `0.907 / 0.776 / 0.891 / 0.736` | `0.951 / 0.948 / -0.514 / 0.799` |
+| `seeg_only_r6_fast16` | `226K` | `0.2475` / `0.1709` / `0.0500` | `0.1116` / `0.0877` | `0.541 / 0.148 / -0.124` | `0.526 / 0.553 / 0.319 / 0.142` | `0.552 / 0.289 / +0.191 / 0.139` |
+
+- **Pareto breakthrough**: `joint_5task_r6_real` (`226K`, `13×` smaller than `2.99M` untied) solves all 3 shortcut-free OpenNeuro tasks (`0.960–1.000` AUROC, `0.993` lure rejection) while beating untied on unseen-patient sEEG (`0.228 vs 0.174` speech `top10`, `0.164 vs 0.096` speech `aud`, `0.096 vs 0.067` music `top10`).
+- **SC-control caveat**: Unconstrained `region_embed (100, 6)` lets `shuffled_sc` compensate on speech `top10` (`0.231 vs 0.228`), motivating a **connectome-harmonic basis** constraint; real SC still wins on music `aud` (`0.064 vs 0.046`), `ds000148/ds003500` FC (`0.647/0.702 vs 0.573/0.680`), and resisting `Conj − Feat` noise memorization (`-0.314 vs -0.583`).
+- **Autocorrelation-adjusted significance** ([r6_val_sig_stats.json](results/r6_val_sig_stats.json), `23` independent `4.5 s` held-out unseen-patient epochs, `2,000`-shift circular permutation, Bartlett `N_eff`):
+  - Speech `top10_mean`: `r = +0.228 ± 0.012`, `t(22) = 18.32`, `p = 8.3e-15` (`7/10` parcels sig.); `aud_mean`: `r = +0.164 ± 0.012`, `t(22) = 13.18`, `p = 6.4e-12` (`4/8` parcels sig.).
+  - Music `top10_mean`: `r = +0.096 ± 0.017`, `t(22) = 5.47`, `p = 1.7e-5` (`5/10` parcels sig.); `aud_mean`: `r = +0.064 ± 0.020`, `t(22) = 3.19`, `p = 4.2e-3` (`3/8` ep-sig., `N_eff = 384–634` vs `4,140` raw due to slow phrase envelopes).
+
+![Predicted vs. Empirical sEEG HGA Scatters and Significance](seeg_pred_vs_real_scatter_r6.png)
+
+---
+
+## 8. Virtual Electrophysiology vs. Guilleminot & Morillon (2025)
+
+Using [orion_eval.py](../../vbjax/app/multitask/orion_eval.py), we aligned the unbroken chronological `570 s` `joint_5task_r6_real` rollout (`dual` vs. `precision_mode="none"` ablation) and `16`-patient empirical HGA to `1,344` word onsets scored by strictly causal French GPT-2 (`asi/gpt-fr-cased-small`, 20 Rényi orders $\omega \in [0.01, 10]$ + Surprisal; full JSON in [orion_alignment_results.json](results/orion_alignment_results.json)):
+
+1. **Rényi $\omega$-tuning**: `Emp16 HGA` (`8` sig. parcels) reproduces the anatomical Dispersion→Strength gradient (`[10, 11, 41]` peri-auditory $\omega^* \le 0.30$ vs. `[89] RH_DefaultA_PFCd_1` $\omega^* = 10.0$ at `65 mm` from A1). `CT-MHSA dual` captures the low-$\omega$ Dispersion lobe (`52` sig. parcels in HGA, `86` in internal `m_dispersion`) with `0/52` high-$\omega$ Strength parcels — cleanly diagnosing the missing contextual lexical input stream.
+2. **Prosodic-controlled dynamics**: Residualizing pre-word pause and word duration, `CT-MHSA dual` sensory HGA mirrors `Emp16` from negative pre-word Dispersion (`-0.103 / -0.044`; internal `m_dispersion = -0.151`, $p = 2.6\times 10^{-8}$) to positive late (`250–600 ms`) Surprisal (`+0.097 / +0.147`, $p < 10^{-7}$).
+3. **PID Synergy & Dual-Precision Quadrant Shift**: PID synergy peaks inside Orion's `200–350 ms` window (`Emp16 assoc +300 ms`; `CT-MHSA dual sens +200 ms, assoc +225 ms`). Enabling `precision_mode="dual"` shifts `200–500 ms` quadrant interactions in Orion's predicted opposite directions vs. `none`: `-42% / -50%` sensory dampening (`pred / hga_dend`) and positive associative flip (`-1.7 → +2.7`).
+4. **FIT Time × Delay contrast**: `Emp16 HGA` shows a pre-word top-down Associative → Sensory Dispersion stripe (`~ -100 ms → +50..+100 ms`), whereas `CT-MHSA dual` (`fast16` only) is dominated by a `t = 0 ms` bottom-up Sensory → Associative diagonal (`12.1 mbits`) — providing a falsifiable target for adding causal prior-word contextual embeddings.
+
+![Virtual Electrophysiology Alignment vs. Guilleminot & Morillon (2025)](orion_virtual_ephys_r6.png)

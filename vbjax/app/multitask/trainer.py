@@ -51,6 +51,8 @@ class MultiTaskTrainerConfig(NamedTuple):
     precision_mode: str = "dual"
     shared_kv_basis: bool = True
     tie_regions: bool = True
+    region_rank: int = 0           # 0 -> pure tied/untied; >0 -> W_base + A(N,R) @ dW(R,...)
+    basis_l2: float = 1e-3         # gentle L2 regularization on regional specialization basis
     connectome_mode: str = "real"  # "real" | "zero" | "shuffled"
     # Supervision & task switches
     supervise_openneuro_brain: bool = True
@@ -86,9 +88,22 @@ class SeegMonitorParams(NamedTuple):
     seeg_y_mix: jax.Array    # () scalar mixing weight on y[..., 0]
 
 
+class LowRankRegionParams(NamedTuple):
+    region_embed: jax.Array   # (N, R) shared regional loading matrix
+    dW_Q: jax.Array           # (R, H, d_model, d_k)
+    dW_Y: jax.Array           # (R, H, d_k, d_model)
+    dW_E: jax.Array           # (R, H, d_k, d_model)
+    dW_gate_ret: jax.Array    # (R, H, d_model)
+    db_gate_ret: jax.Array    # (R, H)
+    dW_gate_err: jax.Array    # (R, H, d_model)
+    db_gate_err: jax.Array    # (R, H)
+    dW_loc: jax.Array         # (R, d_model, d_model)
+
+
 class UnifiedParams(NamedTuple):
     core: MultiTaskParams
     seeg: SeegMonitorParams
+    lowrank: Optional[LowRankRegionParams] = None
 
 
 # Anatomically pinned bilateral Schaefer-100 (17-Network) ROI groups
@@ -191,22 +206,29 @@ def make_core_hp(cfg: MultiTaskTrainerConfig, n_regions: int = 100) -> MultiTask
     )
 
 
-def _materialize_core_params(core: MultiTaskParams, n_regions: int) -> MultiTaskParams:
-    """Broadcast tied `(1, ...)` microcircuit weights to `(N, ...)` seamlessly during forward."""
-    def _bcast(arr):
-        if arr.ndim >= 2 and arr.shape[0] == 1:
-            return jnp.broadcast_to(arr, (n_regions,) + arr.shape[1:])
-        return arr
+def _materialize_core_params(
+    up: UnifiedParams, n_regions: int
+) -> MultiTaskParams:
+    """Materialize `(N, ...)` microcircuit weights from tied, low-rank, or untied params."""
+    core = up.core
+    lr = up.lowrank
+
+    def _expand(base: jax.Array, delta: Optional[jax.Array] = None) -> jax.Array:
+        out = jnp.broadcast_to(base, (n_regions,) + base.shape[1:]) if (base.ndim >= 2 and base.shape[0] == 1) else base
+        if lr is not None and delta is not None:
+            # region_embed: (N, R), delta: (R, ...) -> (N, ...)
+            out = out + jnp.tensordot(lr.region_embed, delta, axes=([1], [0]))
+        return out
 
     return core._replace(
-        W_Q=_bcast(core.W_Q),
-        W_Y=_bcast(core.W_Y),
-        W_E=_bcast(core.W_E),
-        W_gate_ret=_bcast(core.W_gate_ret),
-        b_gate_ret=_bcast(core.b_gate_ret),
-        W_gate_err=_bcast(core.W_gate_err),
-        b_gate_err=_bcast(core.b_gate_err),
-        W_loc=_bcast(core.W_loc),
+        W_Q=_expand(core.W_Q, None if lr is None else lr.dW_Q),
+        W_Y=_expand(core.W_Y, None if lr is None else lr.dW_Y),
+        W_E=_expand(core.W_E, None if lr is None else lr.dW_E),
+        W_gate_ret=_expand(core.W_gate_ret, None if lr is None else lr.dW_gate_ret),
+        b_gate_ret=_expand(core.b_gate_ret, None if lr is None else lr.db_gate_ret),
+        W_gate_err=_expand(core.W_gate_err, None if lr is None else lr.dW_gate_err),
+        b_gate_err=_expand(core.b_gate_err, None if lr is None else lr.db_gate_err),
+        W_loc=_expand(core.W_loc, None if lr is None else lr.dW_loc),
     )
 
 
@@ -221,12 +243,12 @@ def init_unified_params(
     n_regions = int(c_anat.shape[0])
     c_use, l_use = apply_connectome_mode(c_anat, lengths, cfg.connectome_mode, seed=cfg.seed)
     hp = make_core_hp(cfg, n_regions=n_regions)
-    k_core, k_aud = jax.random.split(key)
+    k_core, k_aud, k_lr = jax.random.split(key, 3)
     core_p, static, max_lag = init_multitask_ct_mhsa(
         hp, k_core, c_use, l_use, hierarchy_levels=h_lvl
     )
-    if cfg.tie_regions:
-        # True invariant microcircuit: share local weights across all N regions!
+    use_base = cfg.tie_regions or (cfg.region_rank > 0)
+    if use_base:
         core_p = core_p._replace(
             W_Q=core_p.W_Q[:1],
             W_Y=core_p.W_Y[:1],
@@ -237,6 +259,31 @@ def init_unified_params(
             b_gate_err=core_p.b_gate_err[:1],
             W_loc=core_p.W_loc[:1],
         )
+
+    lowrank_p: Optional[LowRankRegionParams] = None
+    if cfg.region_rank > 0:
+        R = int(cfg.region_rank)
+        h, dk, dm = hp.n_heads, hp.d_k, hp.d_model
+        ks = jax.random.split(k_lr, 9)
+        # Mode 0 seeded along cortical hierarchy h_lvl; remaining modes orthogonal/random
+        embed = jax.random.normal(ks[0], (n_regions, R)) * float(1.0 / onp.sqrt(R))
+        embed = embed.at[:, 0].set(2.0 * (jnp.asarray(h_lvl, dtype=jnp.float32) - 0.5))
+        s_qk = 0.08 * float(onp.sqrt(2.0 / (dm + dk)))
+        s_out = 0.08 * float(onp.sqrt(2.0 / (h * dk + dm)))
+        s_gate = 0.08 * float(1.0 / onp.sqrt(dm))
+        s_loc = 0.08 * float(1.0 / onp.sqrt(dm))
+        lowrank_p = LowRankRegionParams(
+            region_embed=embed,
+            dW_Q=jax.random.normal(ks[1], (R, h, dm, dk)) * s_qk,
+            dW_Y=jax.random.normal(ks[2], (R, h, dk, dm)) * s_out,
+            dW_E=jax.random.normal(ks[3], (R, h, dk, dm)) * (0.5 * s_out),
+            dW_gate_ret=jax.random.normal(ks[4], (R, h, dm)) * s_gate,
+            db_gate_ret=jnp.zeros((R, h), dtype=jnp.float32),
+            dW_gate_err=jax.random.normal(ks[5], (R, h, dm)) * s_gate,
+            db_gate_err=jnp.zeros((R, h), dtype=jnp.float32),
+            dW_loc=jax.random.normal(ks[6], (R, dm, dm)) * s_loc,
+        )
+
     seeg_p = SeegMonitorParams(
         W_audio_in=jax.random.normal(k_aud, (n_audio_feats, cfg.d_model))
         * float(0.6 / onp.sqrt(n_audio_feats)),
@@ -244,13 +291,14 @@ def init_unified_params(
         seeg_bias=jnp.zeros((n_regions,), dtype=jnp.float32),
         seeg_y_mix=jnp.array(0.25, dtype=jnp.float32),
     )
-    return UnifiedParams(core=core_p, seeg=seeg_p), static, hp, max_lag
+    return UnifiedParams(core=core_p, seeg=seeg_p, lowrank=lowrank_p), static, hp, max_lag
 
 
 def count_trainable_params(params: UnifiedParams) -> Dict[str, int]:
     n_core = int(sum(int(x.size) for x in jax.tree_util.tree_leaves(params.core)))
     n_seeg = int(sum(int(x.size) for x in jax.tree_util.tree_leaves(params.seeg)))
-    return {"core": n_core, "seeg_monitor": n_seeg, "total": n_core + n_seeg}
+    n_lr = int(sum(int(x.size) for x in jax.tree_util.tree_leaves(params.lowrank))) if params.lowrank is not None else 0
+    return {"core": n_core, "lowrank": n_lr, "seeg_monitor": n_seeg, "total": n_core + n_lr + n_seeg}
 
 
 def _make_task_banks(dm: int):
@@ -501,7 +549,7 @@ def evaluate_multitask(
 ) -> Dict[str, Any]:
     """Evaluate ONE shared model on strictly held-out OpenNeuro + 3-condition sEEG splits."""
     n_regions = hp.n_regions
-    core_mat = _materialize_core_params(params.core, n_regions)
+    core_mat = _materialize_core_params(params, n_regions)
     m1_idx = jnp.asarray([i for i in M1_NODES if i < n_regions] or [0], dtype=jnp.int32)
     a1_idx = jnp.asarray([i for i in A1_NODES if i < n_regions] or [0], dtype=jnp.int32)
     pfc_idx = jnp.asarray([i for i in PFC_NODES if i < n_regions] or [min(2, n_regions - 1)], dtype=jnp.int32)
@@ -715,8 +763,15 @@ def train_multitask(
         fc_sim = Xn.T @ Xn
         return _cos_sim(fc_sim[triu_i_j, triu_j_j], emp_fc[triu_i_j, triu_j_j])
 
-    def _trial_feats(p_core_raw, ext_b):
-        p_core = _materialize_core_params(p_core_raw, n_regions)
+    def _basis_reg(up: UnifiedParams) -> jax.Array:
+        if up.lowrank is None or cfg.basis_l2 <= 0.0:
+            return jnp.float32(0.0)
+        leaves = [getattr(up.lowrank, k) for k in LowRankRegionParams._fields if k != "region_embed"]
+        ms = sum(jnp.mean(x * x) for x in leaves) / float(len(leaves))
+        return jnp.float32(cfg.basis_l2) * ms
+
+    def _trial_feats(up: UnifiedParams, ext_b):
+        p_core = _materialize_core_params(up, n_regions)
         st0 = make_zero_state(ext_b.shape[1], hp, max_lag)
         _, diag = rollout_multitask(p_core, static, st0, ext_b, hp, use_checkpoint=True)
         m1 = jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1)
@@ -729,25 +784,25 @@ def train_multitask(
         return logits, bold_tr, erp_tr, bold_drive[T_CUE:]
 
     def loss_116(up: UnifiedParams, ext_b, lbl_b):
-        logits, bold_tr, erp_tr, bold_seq = _trial_feats(up.core, ext_b)
+        logits, bold_tr, erp_tr, bold_seq = _trial_feats(up, ext_b)
         tgt = lbl_b[:, 2:]
         l_beh = _bce(logits[:, 2:], tgt, pos_w=2.5)
         if not cfg.supervise_openneuro_brain:
-            return l_beh
+            return l_beh + _basis_reg(up)
         b_v, e_v = bold_tr[:, 2:], erp_tr[:, 2:]
         glm_sim = _masked_mean(b_v, tgt) - _masked_mean(b_v, 1.0 - tgt)
         l_glm = 1.0 - _cos_sim(glm_sim, open_dev["d116_train_glm_tgt_std"])
         p300_scalp = L_eeg @ (_masked_mean(e_v, tgt) - _masked_mean(e_v, 1.0 - tgt))
         l_eeg = 1.0 - _cos_sim(p300_scalp, open_dev["d116_train_p300"])
         l_fc = 1.0 - _fc_corr(bold_seq, open_dev["d116_train_fc"])
-        return l_beh + 0.50 * l_glm + 0.35 * l_eeg + 0.25 * l_fc
+        return l_beh + 0.50 * l_glm + 0.35 * l_eeg + 0.25 * l_fc + _basis_reg(up)
 
     def loss_148(up: UnifiedParams, ext_b, lbl_b, lure_b):
-        logits, bold_tr, _, bold_seq = _trial_feats(up.core, ext_b)
+        logits, bold_tr, _, bold_seq = _trial_feats(up, ext_b)
         tgt, lure = lbl_b[:, 2:], lure_b[:, 2:]
         l_beh = _bce(logits[:, 2:], tgt, pos_w=2.0)
         if not cfg.supervise_openneuro_brain:
-            return l_beh
+            return l_beh + _basis_reg(up)
         dist = jnp.clip(1.0 - tgt - lure, 0.0, 1.0)
         b_v = bold_tr[:, 2:]
         glm_td = _masked_mean(b_v, tgt) - _masked_mean(b_v, dist)
@@ -755,14 +810,14 @@ def train_multitask(
         l_glm = 0.35 * (1.0 - _cos_sim(glm_td, open_dev["d148_train_glm_tgt_dist"])) + \
                 0.35 * (1.0 - _cos_sim(glm_ld, open_dev["d148_train_glm_lure_dist"]))
         l_fc = 1.0 - _fc_corr(bold_seq, open_dev["d148_train_fc"])
-        return l_beh + l_glm + 0.25 * l_fc
+        return l_beh + l_glm + 0.25 * l_fc + _basis_reg(up)
 
     def loss_3500(up: UnifiedParams, ext_b, lbl_b, arr_b, conj_b):
-        logits, bold_tr, _, bold_seq = _trial_feats(up.core, ext_b)
+        logits, bold_tr, _, bold_seq = _trial_feats(up, ext_b)
         tgt = lbl_b[:, 2:]
         l_beh = _bce(logits[:, 2:], tgt, pos_w=1.5)
         if not cfg.supervise_openneuro_brain:
-            return l_beh
+            return l_beh + _basis_reg(up)
         arr, conj = arr_b[:, 2:], conj_b[:, 2:]
         b_v = bold_tr[:, 2:]
         glm_as = _masked_mean(b_v, arr) - _masked_mean(b_v, 1.0 - arr)
@@ -770,7 +825,7 @@ def train_multitask(
         l_glm = 0.35 * (1.0 - _cos_sim(glm_as, open_dev["d3500_train_glm_arr_sng"])) + \
                 0.10 * (1.0 - _cos_sim(glm_cf, open_dev["d3500_train_glm_conj_feat"]))
         l_fc = 1.0 - _fc_corr(bold_seq, open_dev["d3500_train_fc"])
-        return l_beh + l_glm + 0.25 * l_fc
+        return l_beh + l_glm + 0.25 * l_fc + _basis_reg(up)
 
     seeg_t_ep = int(seeg_proc["speech_stim_train"].shape[1])
     seeg_blk = cfg.seeg_checkpoint_block if (cfg.seeg_checkpoint_block > 1 and seeg_t_ep % cfg.seeg_checkpoint_block == 0) else 0
@@ -779,7 +834,7 @@ def train_multitask(
     pw_mu = seeg_dev["music_parcel_weight"] if has_music else pw_sp
 
     def _loss_seeg_cond(up: UnifiedParams, stim_btf, hga_btn, cond_rule, pw_c):
-        p_core = _materialize_core_params(up.core, n_regions)
+        p_core = _materialize_core_params(up, n_regions)
         ext_s = _build_audio_ext_seq(up.seeg, stim_btf, n_regions, a1_idx, pfc_idx, cond_rule)
         st0 = make_zero_state(stim_btf.shape[0], hp, max_lag)
         _, diag = rollout_multitask(
@@ -791,7 +846,7 @@ def train_multitask(
         pred = up.seeg.seeg_scale[None, None, :] * raw + up.seeg.seeg_bias[None, None, :]
         tgt = jnp.swapaxes(hga_btn, 0, 1)[w0:]
         l_corr, l_mse, _ = _seeg_temporal_corr_and_mse(pred, tgt, pw_c)
-        return l_corr + 0.25 * l_mse
+        return l_corr + 0.25 * l_mse + _basis_reg(up)
 
     def _norm_tree(g):
         nrm = jnp.sqrt(sum(jnp.sum(x ** 2) for x in jax.tree_util.tree_leaves(g)) + 1e-12)
@@ -926,6 +981,9 @@ def save_multitask_checkpoint(
         arrays[f"core__{k}"] = onp.asarray(getattr(params.core, k))
     for k in params.seeg._fields:
         arrays[f"seeg__{k}"] = onp.asarray(getattr(params.seeg, k))
+    if params.lowrank is not None:
+        for k in params.lowrank._fields:
+            arrays[f"lowrank__{k}"] = onp.asarray(getattr(params.lowrank, k))
     if static is not None:
         arrays["static__W_K"] = onp.asarray(static.W_K)
         arrays["static__W_V"] = onp.asarray(static.W_V)
@@ -944,6 +1002,11 @@ def load_multitask_checkpoint(
     d = onp.load(ckpt_npz, allow_pickle=False)
     core = MultiTaskParams(**{k: jnp.asarray(d[f"core__{k}"]) for k in MultiTaskParams._fields})
     seeg = SeegMonitorParams(**{k: jnp.asarray(d[f"seeg__{k}"]) for k in SeegMonitorParams._fields})
+    lowrank = (
+        LowRankRegionParams(**{k: jnp.asarray(d[f"lowrank__{k}"]) for k in LowRankRegionParams._fields})
+        if any(k.startswith("lowrank__") for k in d.files)
+        else None
+    )
     cfg = MultiTaskTrainerConfig(**json.loads(str(d["meta__config_json"])))
     rep = json.loads(str(d["meta__report_json"])) if "meta__report_json" in d.files else {}
     static_saved = {
@@ -951,4 +1014,4 @@ def load_multitask_checkpoint(
         for k in d.files
         if k.startswith("static__")
     }
-    return UnifiedParams(core=core, seeg=seeg), cfg, rep, static_saved
+    return UnifiedParams(core=core, seeg=seeg, lowrank=lowrank), cfg, rep, static_saved
