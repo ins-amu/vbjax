@@ -77,8 +77,8 @@ class MultiTaskStatic(NamedTuple):
 
 class MultiTaskState(NamedTuple):
     M: jax.Array          # (B, N, H, d_k, d_k)
-    history: jax.Array    # (L_max, B, N, d_model), history[0] == y_{t-1}
-    y_prev: jax.Array     # (B, N, d_model)
+    history: jax.Array    # (L_max, B, N, d_model), history[0] == y_{t-2}; hist_curr[0] == y_prev == y_{t-1}
+    y_prev: jax.Array     # (B, N, d_model), y_{t-1}
     x_bar: jax.Array      # (B, N, d_model)
     step: jax.Array       # int32 scalar/array
 
@@ -421,7 +421,7 @@ def collect_chunk_carries(
         history=jnp.swapaxes(snaps.history[:, :, 0], 0, 1),
         y_prev=snaps.y_prev[:, 0],
         x_bar=snaps.x_bar[:, 0],
-        step=jnp.int32(0),
+        step=snaps.step,
     )
     return carry_bank, y_chunks.reshape(K * T_c, n, dm)
 

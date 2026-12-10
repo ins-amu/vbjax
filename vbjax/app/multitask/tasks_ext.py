@@ -147,22 +147,20 @@ def make_ds004302_speech_hierarchy_batch(
 
     stim_sent = sel.copy()
     stim_word = sel.copy()
-    if F > 16:
-        n_c = max(1, T // word_chunk_steps)
-        t_use = n_c * word_chunk_steps
-        chunks = stim_word[:, :t_use, 16:].reshape(B_use * n_c, word_chunk_steps, F - 16)
-        perm = rng.permutation(chunks.shape[0])
-        stim_word[:, :t_use, 16:] = chunks[perm].reshape(B_use, t_use, F - 16)
+    n_c = max(1, T // word_chunk_steps)
+    t_use = n_c * word_chunk_steps
+    # Permute ALL channels (acoustic + semantic) together per 500 ms chunk so audio & semantics stay coherent.
+    chunks = stim_word[:, :t_use, :].reshape(B_use * n_c, word_chunk_steps, F)
+    perm = rng.permutation(chunks.shape[0])
+    stim_word[:, :t_use, :] = chunks[perm].reshape(B_use, t_use, F)
 
-    stim_rev = onp.zeros_like(sel)
-    stim_rev[:, :, : min(16, F)] = sel[:, ::-1, : min(16, F)]
+    # Time-reverse ALL channels (no hard-zeroing of ch 16..31 energy/presence shortcut!).
+    stim_rev = sel[:, ::-1, :].copy()
 
-    stim_wn = onp.zeros_like(sel)
-    c_end = min(9, F)
-    stim_wn[:, :, :c_end] = 0.25 + rng.normal(0.0, 0.20, size=(B_use, T, c_end)).astype(onp.float32)
-    if F > 9:
-        f_end = min(16, F)
-        stim_wn[:, :, 9:f_end] = rng.normal(0.0, 0.10, size=(B_use, T, f_end - 9)).astype(onp.float32)
+    # Variance-matched white noise across ALL F channels (same per-channel mean & std as sel).
+    ch_mean = onp.mean(sel, axis=(0, 1), keepdims=True)
+    ch_std = onp.std(sel, axis=(0, 1), keepdims=True) + 1e-6
+    stim_wn = (ch_mean + rng.normal(0.0, 1.0, size=(B_use, T, F)) * ch_std).astype(onp.float32)
 
     return jnp.asarray(onp.concatenate([stim_sent, stim_word, stim_rev, stim_wn], axis=0), dtype=jnp.float32)
 
@@ -215,9 +213,11 @@ def sample_ds000030_taskswitch_batch(
             is_incong[b, j] = 1.0 if (c_idx != s_idx) else 0.0
 
             cue_vec = cue_color if cur_rule == 0 else cue_shape
-            t_cue_start = t0 if long_csi else (t0 + 4)
+            # Equal-duration 2-step cue strictly BEFORE stimulus onset (t0 + 6):
+            # long_csi: cue [t0..t0+2] + 4-step blank CSI delay; short_csi: cue [t0+3..t0+5] + 1-step blank gap.
+            t_cue_start = t0 if long_csi else (t0 + 3)
             for p in pfc:
-                ext[t_cue_start : t0 + 7, b, p, :] += cue_vec[None, :]
+                ext[t_cue_start : t_cue_start + 2, b, p, :] += cue_vec[None, :]
 
             v1_drive = colors[c_idx] + shapes[s_idx]
             for vn in v1:
@@ -282,9 +282,9 @@ def sample_ds001715_dts_batch(
             mc_arr[b, j] = mc
             cc_arr[b, j] = cc
             is_incong[b, j] = 1.0 if (onp.sign(mc) != onp.sign(cc)) else 0.0
-            abs_coh_rel[b, j] = abs(mc) if cid == 1 else (abs(cc) if cid == 2 else 0.5 * (abs(mc) + abs(cc)))
-
             ev_r = mr * mc + cr * cc
+            # Equal-reward (cid==0) uncertainty tracks |ev_r|/0.15 so max-conflict (mc=+4,cc=-4 -> ev_r=0) has MAX uncertainty!
+            abs_coh_rel[b, j] = abs(mc) if cid == 1 else (abs(cc) if cid == 2 else abs(ev_r) / 0.15)
             if abs(ev_r) > 1e-6:
                 lbl_right[b, j] = 1.0 if ev_r > 0.0 else 0.0
                 valid_mask[b, j] = 1.0
@@ -452,10 +452,16 @@ def sample_ds000212_tom_batch(rng: onp.random.Generator, B: int, dm: int, n_regi
         (1, 1, 1, 1, "int_harm"),
         (1, 0, 0, 1, "att_harm"),
         (0, 0, 1, 1, "neutral"),
-        (0, 1, 0, 0, "photo_conf1"),
     ]
+    # Include ALL unobserved non-change templates (0,0,0,1), (1,1,0,1), (0,0,0,0), (1,1,0,0)
+    # so initial belief `s0` is mathematically irreducible (no s0-free boolean shortcut exists!).
     extra_templates = [
+        (0, 1, 0, 0, "photo_conf1"),
         (1, 0, 0, 0, "photo_conf0"),
+        (0, 0, 0, 1, "unobs_stay0"),
+        (1, 1, 0, 1, "unobs_stay1"),
+        (0, 0, 0, 0, "photo_unobs0"),
+        (1, 1, 0, 0, "photo_unobs1"),
         (0, 1, 1, 1, "upd_true1"),
         (1, 0, 1, 1, "upd_true0"),
         (0, 0, 1, 0, "photo_cong0"),
@@ -465,7 +471,9 @@ def sample_ds000212_tom_batch(rng: onp.random.Generator, B: int, dm: int, n_regi
     for b in range(B):
         for p in pfc:
             ext[:, b, p, :] += rule_212[None, :]
-        ep_list = list(core_templates) + [extra_templates[(b + int(rng.integers(0, len(extra_templates)))) % len(extra_templates)]]
+        # 4 core templates + 2 extras (guaranteeing unobserved stay/change balance across batches)
+        e_idx = rng.choice(len(extra_templates), size=2, replace=False)
+        ep_list = list(core_templates) + [extra_templates[int(e_idx[0])], extra_templates[int(e_idx[1])]]
         order = rng.permutation(N_EP_212)
         for ei, idx_t in enumerate(order):
             s0, out_v, obs, bel_p, kind = ep_list[int(idx_t)]

@@ -327,3 +327,89 @@ def test_unified_11task_trainer_smoke_and_checkpoint_roundtrip(tmp_path):
     save_multitask_checkpoint(ckpt_path, params, cfg, report, static=static)
     _, cfg_l, _, _ = load_multitask_checkpoint(ckpt_path)
     assert cfg_l.w_stopsignal == 0.7 and cfg_l.w_212 == 0.7
+    assert "stop_post_inh_acc" in report["final_eval"]["ds000030_stopsignal_test"]
+    assert "est_noiseless_ceiling_top10_tr" in report["final_eval"]["seeg_speech_val"]
+    assert "active_total" in report["param_counts"]
+
+
+def test_adversarial_shortcut_regressions():
+    """Verify every shortcut caught by the 3 independent adversarial reviews is eliminated."""
+    from vbjax.app.multitask.trainer import (
+        PFC_NODES, V1_NODES, T_CUE, T_TRIAL, T_ON, N_TRIALS,
+        _compute_auroc_np, sample_ds003500_batch,
+    )
+    from vbjax.app.multitask.tasks_ext import (
+        T_CUE_SW, T_TRIAL_SW, N_TRIALS_SW, T_EP_212, N_EP_212,
+        make_ds004302_speech_hierarchy_batch,
+        sample_ds000030_taskswitch_batch,
+        sample_ds000212_tom_batch,
+        sample_ds001715_dts_batch,
+    )
+    rng = onp.random.default_rng(123)
+
+    # 1. ds003500 Visual Search: pooled V1 linear bag-of-features cannot beat chance on Array-Conjunction!
+    ext3, lbl3, arr3, conj3 = sample_ds003500_batch(rng, B=128, dm=64, n_regions=100)
+    ext3_np = onp.asarray(ext3)
+    v1 = list(V1_NODES)
+    scores_lin, labels_ac = [], []
+    for b in range(128):
+        tgt = ext3_np[2, b, v1[0], :]
+        for j in range(2, N_TRIALS):
+            if float(arr3[b, j]) > 0.5 and float(conj3[b, j]) > 0.5:
+                t0 = T_CUE + j * T_TRIAL
+                v1_pool = ext3_np[t0, b, v1, :].sum(axis=0)
+                scores_lin.append(float(onp.dot(v1_pool, tgt)))
+                labels_ac.append(float(lbl3[b, j]))
+    au_bag = _compute_auroc_np(onp.array(scores_lin), onp.array(labels_ac))
+    assert abs(au_bag - 0.5) < 0.05, f"Pooled V1 linear bag-of-features shortcut still exists: AUROC={au_bag:.4f}"
+
+    # 2. P6 ds000212 ToM: s0 is mathematically irreducible (deleting setup phase drops Bayes-optimal accuracy!)
+    ext6, lbl6, bel6, _, _, _, _, _, _ = sample_ds000212_tom_batch(rng, B=256, dm=64, n_regions=100)
+    ext6_np = onp.asarray(ext6)
+    lbl6_np = onp.asarray(lbl6)
+    # Group outcomes by (out_v, obs, bel_p) ignoring s0 completely
+    groups: dict[tuple[int, int, int], list[float]] = {}
+    for b in range(256):
+        for ei in range(N_EP_212):
+            t0 = T_CUE + ei * T_EP_212
+            v_out = ext6_np[t0 + 5, b, v1[0], :]
+            v_prb = ext6_np[t0 + 8, b, v1[0], :]
+            out_v = int(v_out[3] > 0.5)
+            obs = int(v_out[10] > 0.5)
+            bel_p = int(v_prb[7] > 0.5)
+            groups.setdefault((out_v, obs, bel_p), []).append(float(lbl6_np[b, ei]))
+    # Unobserved belief trials MUST contain both lbl=0 and lbl=1 for the same (out_v, obs=0, bel_p=1)
+    assert min(groups[(1, 0, 1)]) == 0.0 and max(groups[(1, 0, 1)]) == 1.0
+    assert min(groups[(0, 0, 1)]) == 0.0 and max(groups[(0, 0, 1)]) == 1.0
+    s0_free_best_acc = sum(max(sum(v), len(v) - sum(v)) for v in groups.values()) / sum(len(v) for v in groups.values())
+    assert s0_free_best_acc < 0.96, f"s0-free shortcut still too strong: {s0_free_best_acc:.4f}"
+
+    # 3. P3 Task-Switch: zero cue-stimulus overlap AND identical PFC cue energy for long vs short CSI
+    ext_sw, _, _, _, long_csi, _ = sample_ds000030_taskswitch_batch(rng, B=32, dm=64, n_regions=100)
+    ext_sw_np = onp.asarray(ext_sw)
+    p0 = PFC_NODES[0]
+    e_long, e_short = [], []
+    for b in range(32):
+        for j in range(N_TRIALS_SW):
+            t0 = T_CUE_SW + j * T_TRIAL_SW
+            # Cue channels 36..39 must be ZERO at stimulus onset t0+5..t0+9 (blank gap + no overlap)
+            assert float(onp.abs(ext_sw_np[t0 + 5 : t0 + 9, b, p0, 36:40]).max()) == 0.0
+            en = float(onp.abs(ext_sw_np[t0 : t0 + 5, b, p0, 36:40]).sum())
+            (e_long if float(long_csi[b, j]) > 0.5 else e_short).append(en)
+    assert onp.allclose(onp.mean(e_long), onp.mean(e_short), rtol=1e-5)
+
+    # 4. P2 ds004302 Speech: stim_rev and stim_wn preserve ch 16..31 variance (no hard-zero shortcut!)
+    sp_fake = rng.normal(0.0, 1.0, size=(4, 40, 32)).astype(onp.float32)
+    st_4c = onp.asarray(make_ds004302_speech_hierarchy_batch(sp_fake, rng, B=None, t_steps=40))
+    std_sent = st_4c[0:4, :, 16:].std()
+    std_rev = st_4c[8:12, :, 16:].std()
+    std_wn = st_4c[12:16, :, 16:].std()
+    assert abs(std_rev - std_sent) < 1e-4
+    assert abs(std_wn - std_sent) < 0.25
+
+    # 5. P4 DTS: equal-reward max-conflict (mc=-cc) has higher uncertainty than congruent (mc=cc)
+    _, _, _, unc_z, incong, _, cid, mc, cc = sample_ds001715_dts_batch(rng, B=60, dm=64, n_regions=100)
+    eq = onp.asarray(cid)[:, None] == 0
+    zero_ev = eq & (onp.abs(onp.asarray(mc) + onp.asarray(cc)) < 1e-5)
+    hi_ev = eq & (onp.abs(onp.asarray(mc) + onp.asarray(cc)) >= 6.0)
+    assert float(onp.asarray(unc_z)[zero_ev].mean()) > float(onp.asarray(unc_z)[hi_ev].mean()) + 1.0
