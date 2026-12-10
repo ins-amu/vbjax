@@ -34,10 +34,19 @@ def main():
     ap.add_argument("--lr-max", type=float, default=3.5e-3)
     ap.add_argument("--batch-openneuro", type=int, default=12)
     ap.add_argument("--batch-seeg", type=int, default=8)
+    ap.add_argument("--batch-4302", type=int, default=4)
+    ap.add_argument("--avh-epoch-steps", type=int, default=100)
     ap.add_argument("--seeg-checkpoint-block", type=int, default=20)
     ap.add_argument("--w-116", type=float, default=1.0)
     ap.add_argument("--w-148", type=float, default=1.0)
     ap.add_argument("--w-3500", type=float, default=1.0)
+    ap.add_argument("--w-stopsignal", type=float, default=0.0)
+    ap.add_argument("--w-4302", type=float, default=0.0)
+    ap.add_argument("--w-taskswitch", type=float, default=0.0)
+    ap.add_argument("--w-dts", type=float, default=0.0)
+    ap.add_argument("--w-bart", type=float, default=0.0)
+    ap.add_argument("--w-212", type=float, default=0.0)
+    ap.add_argument("--dts-noise-std", type=float, default=0.85)
     ap.add_argument("--w-seeg-speech", type=float, default=1.0)
     ap.add_argument("--w-seeg-music", type=float, default=1.0)
     ap.add_argument("--w-lex-pred", type=float, default=0.0)
@@ -72,10 +81,19 @@ def main():
         lr_min=args.lr_max * 0.1,
         batch_openneuro=args.batch_openneuro,
         batch_seeg=args.batch_seeg,
+        batch_4302=args.batch_4302,
+        avh_epoch_steps=args.avh_epoch_steps,
         seeg_checkpoint_block=args.seeg_checkpoint_block,
         w_116=args.w_116,
         w_148=args.w_148,
         w_3500=args.w_3500,
+        w_stopsignal=args.w_stopsignal,
+        w_4302=args.w_4302,
+        w_taskswitch=args.w_taskswitch,
+        w_dts=args.w_dts,
+        w_bart=args.w_bart,
+        w_212=args.w_212,
+        dts_noise_std=args.dts_noise_std,
         w_seeg_speech=args.w_seeg_speech,
         w_seeg_music=args.w_seeg_music,
         w_lex_pred=args.w_lex_pred,

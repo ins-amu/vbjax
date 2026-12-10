@@ -36,6 +36,27 @@ from vbjax.multitask_ct_mhsa import (
     normalize_connectome,
     rollout_multitask,
 )
+from vbjax.app.multitask.tasks_ext import (
+    DTS_M1_LEFT_CH,
+    M1_LH_NODES,
+    M1_RH_NODES,
+    N_EP_212,
+    N_TRIALS_DTS,
+    N_TRIALS_SW,
+    T_CUE_DTS,
+    T_CUE_SW,
+    T_EP_212,
+    T_ON_DTS,
+    T_TRIAL_DTS,
+    T_TRIAL_STOP,
+    T_TRIAL_SW,
+    make_ds004302_speech_hierarchy_batch,
+    sample_ds000030_bart_batch,
+    sample_ds000030_stopsignal_batch,
+    sample_ds000030_taskswitch_batch,
+    sample_ds000212_tom_batch,
+    sample_ds001715_dts_batch,
+)
 
 
 class MultiTaskTrainerConfig(NamedTuple):
@@ -73,12 +94,21 @@ class MultiTaskTrainerConfig(NamedTuple):
     w_116: float = 1.0
     w_148: float = 1.0
     w_3500: float = 1.0
+    w_stopsignal: float = 0.0      # P1: Open-fMIND ds000030 Stop-Signal (UCLA LA5c)
+    w_4302: float = 0.0            # P2: Open-fMIND ds004302 fMRI speech hierarchy (HC train)
+    w_taskswitch: float = 0.0      # P3: Open-fMIND ds000030 Task-Switch (UCLA LA5c)
+    w_dts: float = 0.0             # P4: Open-fMIND ds001715 Bimodal Perceptual DDM
+    w_bart: float = 0.0            # P5: Open-fMIND ds000030 BART Risk (UCLA LA5c)
+    w_212: float = 0.0             # P6: Open-fMIND ds000212 ASD ToM & Moral Intention (NT train)
     w_seeg_speech: float = 1.0
     w_seeg_music: float = 1.0
     w_lex_pred: float = 0.0        # auxiliary causal pre-word next-word prediction from associative cortex
-    w_music_pred: float = 0.0      # auxiliary causal +500 ms harmonic chroma prediction from associative cortex
+    w_music_pred: float = 0.0      # auxiliary causal music prediction from associative cortex
+    dts_noise_std: float = 0.85
     batch_openneuro: int = 12
     batch_seeg: int = 8
+    batch_4302: int = 4
+    avh_epoch_steps: int = 100
     seeg_checkpoint_block: int = 20
     seeg_warmup_steps: int = 20
     eval_every: int = 100
@@ -659,11 +689,14 @@ def evaluate_multitask(
     seeg_data: Dict[str, jax.Array],
     L_eeg: jax.Array,
     eval_batches_open: Tuple[Any, Any, Any],
+    eval_batches_ext: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Evaluate ONE shared model on strictly held-out OpenNeuro + 3-condition sEEG splits."""
+    """Evaluate ONE shared model on strictly held-out OpenNeuro (up to 9 tasks) + 3-condition sEEG."""
     n_regions = hp.n_regions
     core_mat = _materialize_core_params(params, n_regions)
     m1_idx = jnp.asarray([i for i in M1_NODES if i < n_regions] or [0], dtype=jnp.int32)
+    m1_lh_idx = jnp.asarray([i for i in M1_LH_NODES if i < n_regions] or [0], dtype=jnp.int32)
+    m1_rh_idx = jnp.asarray([i for i in M1_RH_NODES if i < n_regions] or [0], dtype=jnp.int32)
     a1_idx = jnp.asarray([i for i in A1_NODES if i < n_regions] or [0], dtype=jnp.int32)
     pfc_idx = jnp.asarray([i for i in PFC_NODES if i < n_regions] or [min(2, n_regions - 1)], dtype=jnp.int32)
     assoc_idx = jnp.asarray([i for i in ASSOC_PRED_NODES if i < n_regions] or [min(2, n_regions - 1)], dtype=jnp.int32)
@@ -820,6 +853,175 @@ def evaluate_multitask(
             "sim_dynamics": _compute_dynamical_summary(onp.asarray(pred_re), cov_re, dt_s=cfg.dt_ms / 1000.0),
             "emp_dynamics": _compute_dynamical_summary(emp_re, cov_re, dt_s=cfg.dt_ms / 1000.0),
         }
+
+    # --- Extended 6 Open-fMIND tasks (P1..P6) evaluation when targets & batches are present ---
+    ext_b = eval_batches_ext or {}
+    with jax.default_matmul_precision(cfg.matmul_precision):
+        # P1: ds000030 Stop-Signal
+        if "stopsignal" in ext_b and "d30_test_glm_stop_go" in openneuro_data:
+            b_st_in = ext_b["stopsignal"]
+            win_stop = jnp.asarray([onp.arange(T_CUE + j * T_TRIAL_STOP + 2, T_CUE + j * T_TRIAL_STOP + 9) for j in range(N_TRIALS)])
+            st0_s = make_zero_state(b_st_in[0].shape[1], hp, max_lag)
+            _, d_st = rollout_multitask(core_mat, static, st0_s, b_st_in[0], hp, use_checkpoint=False)
+            m1_rh = jnp.mean(d_st.y[:, :, m1_rh_idx, 0], axis=-1)
+            m1_lh = jnp.mean(d_st.y[:, :, m1_lh_idx, 0], axis=-1)
+            pl = jax.nn.sigmoid(core_mat.readout_scale * jnp.transpose(m1_rh[win_stop, :], (2, 0, 1)) + core_mat.readout_bias)[:, 2:, :]
+            pr = jax.nn.sigmoid(core_mat.readout_scale * jnp.transpose(m1_lh[win_stop, :], (2, 0, 1)) + core_mat.readout_bias)[:, 2:, :]
+            bd_st = d_st.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(d_st.y ** 2, axis=-1) + 1e-8)
+            bt_st = jnp.swapaxes(jnp.mean(bd_st[win_stop, :, :], axis=1), 0, 1)[:, 2:, :]
+            bc_st = jnp.mean(bd_st[4:T_CUE, :, :], axis=(0, 1))
+            pl_np, pr_np = onp.asarray(pl), onp.asarray(pr)
+            gd_np, is_np, ssd_np = onp.asarray(b_st_in[1][:, 2:]), onp.asarray(b_st_in[2][:, 2:]), onp.asarray(b_st_in[3][:, 2:])
+            p_peak = onp.maximum(pl_np, pr_np).max(axis=-1)
+            resp_s = p_peak >= 0.5
+            pl_m, pr_m = pl_np[:, :, :5].mean(axis=-1), pr_np[:, :, :5].mean(axis=-1)
+            pred_d = (pr_m > pl_m).astype(onp.float32)
+            go_m, st_m = is_np < 0.5, is_np > 0.5
+            go_tgt = onp.where(gd_np[go_m] < 0.5, pl_m[go_m], pr_m[go_m])
+            go_nt = onp.where(gd_np[go_m] < 0.5, pr_m[go_m], pl_m[go_m])
+            go_auroc = _compute_auroc_np(onp.concatenate([go_tgt, go_nt]), onp.concatenate([onp.ones(len(go_tgt)), onp.zeros(len(go_nt))]))
+            sv_auroc = _compute_auroc_np(onp.concatenate([p_peak[go_m], p_peak[st_m]]), onp.concatenate([onp.ones(int(go_m.sum())), onp.zeros(int(st_m.sum()))]))
+            is_st_j, is_go_j, ssd_j = b_st_in[2][:, 2:], 1.0 - b_st_in[2][:, 2:], b_st_in[3][:, 2:]
+            succ_m = jnp.asarray((st_m & (~resp_s)).astype(onp.float32))
+            unsucc_m = jnp.asarray((st_m & resp_s).astype(onp.float32))
+            early_j = is_st_j * (ssd_j <= 2).astype(jnp.float32)
+            late_j = is_st_j * (ssd_j >= 3).astype(jnp.float32)
+            glm_sg = _masked_mean(bt_st, succ_m) - _masked_mean(bt_st, is_go_j) if float(jnp.sum(succ_m)) >= 1.0 else _masked_mean(bt_st, early_j) - _masked_mean(bt_st, is_go_j)
+            glm_us = _masked_mean(bt_st, unsucc_m) - _masked_mean(bt_st, succ_m) if (float(jnp.sum(unsucc_m)) >= 1.0 and float(jnp.sum(succ_m)) >= 1.0) else _masked_mean(bt_st, late_j) - _masked_mean(bt_st, early_j)
+            glm_gb = _masked_mean(bt_st, is_go_j) - bc_st
+            out["ds000030_stopsignal_test"] = {
+                "go_dir_acc": round(float(onp.mean(resp_s[go_m] & (pred_d[go_m] == gd_np[go_m]))), 4) if go_m.any() else 0.0,
+                "go_auroc": round(go_auroc, 4),
+                "stop_inh_acc": round(float(onp.mean(~resp_s[st_m])), 4) if st_m.any() else 0.0,
+                "stop_vs_go_auroc": round(sv_auroc, 4),
+                "test_glm_stop_go_cos": round(float(_cos_sim(glm_sg, openneuro_data["d30_test_glm_stop_go"])), 4),
+                "test_glm_unsucc_succ_cos": round(float(_cos_sim(glm_us, openneuro_data["d30_test_glm_unsucc_succ"])), 4),
+                "test_glm_go_base_cos": round(float(_cos_sim(glm_gb, openneuro_data["d30_test_glm_go_base"])), 4),
+                "test_fc_r": round(float(_fc_corr(bd_st[T_CUE:], openneuro_data["d30_test_fc"])), 4),
+            }
+
+        # P2: ds004302 Speech Hierarchy
+        if "d4302_hc_test_sent_gt_rev" in openneuro_data and cfg.w_4302 >= 0.0:
+            rng_43 = onp.random.default_rng(2026)
+            sp_val_np = onp.asarray(seeg_data["speech_stim_val"])
+            b_ev = sp_val_np.shape[0]
+            stim_4c = make_ds004302_speech_hierarchy_batch(sp_val_np, rng_43, B=None, t_steps=None)
+            ext_4c = _build_audio_ext_seq(params.seeg, stim_4c, n_regions, a1_idx, pfc_idx, rule_sp)
+            _, d_4c = rollout_multitask(core_mat, static, make_zero_state(stim_4c.shape[0], hp, max_lag), ext_4c, hp, use_checkpoint=False)
+            w0 = cfg.seeg_warmup_steps
+            b_4c = d_4c.hga_dendritic[w0:] + 0.5 * jnp.sqrt(jnp.mean(d_4c.y[w0:] ** 2, axis=-1) + 1e-8)
+            m_4c = jnp.mean(b_4c.reshape(b_4c.shape[0], 4, b_ev, n_regions), axis=(0, 2))
+            out["ds004302_test"] = {
+                "test_sent_gt_rev_cos": round(float(_cos_sim(m_4c[0] - m_4c[2], openneuro_data["d4302_hc_test_sent_gt_rev"])), 4),
+                "test_sent_gt_word_cos": round(float(_cos_sim(m_4c[0] - m_4c[1], openneuro_data["d4302_hc_test_sent_gt_word"])), 4),
+                "test_word_gt_rev_cos": round(float(_cos_sim(m_4c[1] - m_4c[2], openneuro_data["d4302_hc_test_word_gt_rev"])), 4),
+                "test_rev_gt_wn_cos": round(float(_cos_sim(m_4c[2] - m_4c[3], openneuro_data["d4302_hc_test_rev_gt_wn"])), 4),
+                "test_sent_gt_wn_cos": round(float(_cos_sim(m_4c[0] - m_4c[3], openneuro_data["d4302_hc_test_sent_gt_wn"])), 4),
+                "test_fc_r": round(float(_fc_corr(b_4c, openneuro_data["d4302_hc_test_fc"])), 4),
+            }
+
+        # P3: ds000030 Task-Switch
+        if "taskswitch" in ext_b and "d030sw_test_glm_sw_ns" in openneuro_data:
+            b_sw = ext_b["taskswitch"]
+            wr_sw = jnp.asarray([onp.arange(T_CUE_SW + j * T_TRIAL_SW + 8, T_CUE_SW + j * T_TRIAL_SW + 12) for j in range(N_TRIALS_SW)])
+            wf_sw = jnp.asarray([onp.arange(T_CUE_SW + j * T_TRIAL_SW + 1, T_CUE_SW + j * T_TRIAL_SW + 12) for j in range(N_TRIALS_SW)])
+            ws_sw = jnp.asarray([onp.arange(T_CUE_SW + j * T_TRIAL_SW + 7, T_CUE_SW + j * T_TRIAL_SW + 12) for j in range(N_TRIALS_SW)])
+            _, d_sw = rollout_multitask(core_mat, static, make_zero_state(b_sw[0].shape[1], hp, max_lag), b_sw[0], hp, use_checkpoint=False)
+            m1_sw = jnp.mean(d_sw.y[:, :, m1_idx, 0], axis=-1)
+            lg_sw = (core_mat.readout_scale * jnp.mean(m1_sw[wr_sw, :], axis=1).T + core_mat.readout_bias)[:, 1:]
+            p_sw = jax.nn.sigmoid(lg_sw)
+            bd_sw = d_sw.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(d_sw.y ** 2, axis=-1) + 1e-8)
+            bf_sw = jnp.swapaxes(jnp.mean(bd_sw[wf_sw, :, :], axis=1), 0, 1)[:, 1:]
+            bs_sw = jnp.swapaxes(jnp.mean(bd_sw[ws_sw, :, :], axis=1), 0, 1)[:, 1:]
+            t_sw, m_sw, m_in, m_lo = b_sw[1][:, 1:], b_sw[2][:, 1:], b_sw[3][:, 1:], b_sw[4][:, 1:]
+            p_np, t_np = onp.asarray(p_sw), onp.asarray(t_sw) > 0.5
+            sw_np, in_np = onp.asarray(m_sw) > 0.5, onp.asarray(m_in) > 0.5
+            corr = (p_np >= 0.5) == t_np
+            out["ds000030_taskswitch_test"] = {
+                "beh_auroc": round(_compute_auroc_np(p_np, onp.asarray(t_sw)), 4),
+                "beh_acc_all": round(float(onp.mean(corr)), 4),
+                "beh_acc_sw": round(float(onp.mean(corr[sw_np])), 4) if sw_np.any() else 0.0,
+                "beh_acc_incong": round(float(onp.mean(corr[in_np])), 4) if in_np.any() else 0.0,
+                "beh_acc_sw_incong": round(float(onp.mean(corr[sw_np & in_np])), 4) if (sw_np & in_np).any() else 0.0,
+                "test_glm_sw_ns_cos": round(float(_cos_sim(_masked_mean(bf_sw, m_sw) - _masked_mean(bf_sw, 1.0 - m_sw), openneuro_data["d030sw_test_glm_sw_ns"])), 4),
+                "test_glm_incong_cong_cos": round(float(_cos_sim(_masked_mean(bs_sw, m_in) - _masked_mean(bs_sw, 1.0 - m_in), openneuro_data["d030sw_test_glm_incong_cong"])), 4),
+                "test_glm_long_short_csi_cos": round(float(_cos_sim(_masked_mean(bf_sw, m_lo) - _masked_mean(bf_sw, 1.0 - m_lo), openneuro_data["d030sw_test_glm_long_short_csi"])), 4),
+                "test_fc_r": round(float(_fc_corr(bd_sw[T_CUE_SW:], openneuro_data["d030sw_test_fc"])), 4),
+            }
+
+        # P4: ds001715 DTS
+        if "dts" in ext_b and "dts_test_fc" in openneuro_data:
+            b_d = ext_b["dts"]
+            w_dts = jnp.asarray([onp.arange(T_CUE_DTS + j * T_TRIAL_DTS, T_CUE_DTS + j * T_TRIAL_DTS + T_ON_DTS) for j in range(N_TRIALS_DTS)])
+            _, d_d = rollout_multitask(core_mat, static, make_zero_state(b_d[0].shape[1], hp, max_lag), b_d[0], hp, use_checkpoint=False)
+            l_ch = min(DTS_M1_LEFT_CH, hp.d_model - 1)
+            dv_tb = core_mat.readout_scale * (jnp.mean(d_d.y[:, :, m1_idx, 0], axis=-1) - jnp.mean(d_d.y[:, :, m1_idx, l_ch], axis=-1))
+            dv_tr = onp.asarray(jnp.transpose(dv_tb[w_dts, :], (2, 0, 1)))
+            p_r = 1.0 / (1.0 + onp.exp(-onp.clip(dv_tr[:, :, 4:].mean(axis=-1), -20.0, 20.0)))
+            vm = onp.asarray(b_d[2]) > 0.5
+            lbl_d = onp.asarray(b_d[1])
+            bd_d = d_d.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(d_d.y ** 2, axis=-1) + 1e-8)
+            bt_d = jnp.swapaxes(jnp.mean(bd_d[w_dts[:, 2:], :, :], axis=1), 0, 1)
+            u_w = b_d[3] - jnp.mean(b_d[3])
+            glm_u = jnp.sum(bt_d * u_w[..., None], axis=(0, 1)) / (jnp.sum(u_w * u_w) + 1e-6)
+            glm_c = _masked_mean(bt_d, b_d[4]) - _masked_mean(bt_d, 1.0 - b_d[4])
+            glm_rw = _masked_mean(bt_d, b_d[5]) - _masked_mean(bt_d, 1.0 - b_d[5])
+            out["ds001715_dts_test"] = {
+                "beh_auroc": round(_compute_auroc_np(p_r[vm], lbl_d[vm]), 4),
+                "beh_acc_ev_opt": round(float(onp.mean((p_r[vm] >= 0.5) == (lbl_d[vm] > 0.5))), 4),
+                "test_glm_unc_cos": round(float(_cos_sim(glm_u, openneuro_data["dts_test_glm_unc"])), 4),
+                "test_glm_conf_cos": round(float(_cos_sim(glm_c, openneuro_data["dts_test_glm_conf"])), 4),
+                "test_glm_rewdiff_cos": round(float(_cos_sim(glm_rw, openneuro_data["dts_test_glm_rewdiff"])), 4),
+                "test_fc_r": round(float(_fc_corr(bd_d[T_CUE_DTS:], openneuro_data["dts_test_fc"])), 4),
+            }
+
+        # P5: ds000030 BART
+        if "bart" in ext_b and "bart_test_fc" in openneuro_data:
+            b_ba = ext_b["bart"]
+            _, d_ba = rollout_multitask(core_mat, static, make_zero_state(b_ba[0].shape[1], hp, max_lag), b_ba[0], hp, use_checkpoint=False)
+            m1_ba = jnp.mean(d_ba.y[:, :, m1_idx, 0], axis=-1)
+            p_ba = jax.nn.sigmoid(core_mat.readout_scale * jnp.mean(m1_ba[win_idx, :], axis=1).T + core_mat.readout_bias)
+            bd_ba = d_ba.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(d_ba.y ** 2, axis=-1) + 1e-8)
+            bt_ba = jnp.swapaxes(jnp.mean(bd_ba[win_idx, :, :], axis=1), 0, 1)
+            dec_m = onp.asarray(b_ba[2]) > 0.5
+            acc_b, exp_b, cash_b, pv_b = b_ba[3], b_ba[4], b_ba[5], b_ba[6]
+            p_m = jnp.sum(pv_b * acc_b) / (jnp.sum(acc_b) + 1e-6)
+            w_r = (pv_b - p_m) * acc_b
+            glm_rk = jnp.sum(bt_ba * w_r[..., None], axis=(0, 1)) / (jnp.sum(jnp.abs(w_r)) + 1e-6)
+            out["ds000030_bart_test"] = {
+                "beh_cash_vs_pump_auroc": round(_compute_auroc_np(onp.asarray(p_ba)[dec_m], onp.asarray(b_ba[1])[dec_m]), 4),
+                "test_glm_risk_param_cos": round(float(_cos_sim(glm_rk, openneuro_data["bart_test_glm_risk_param"])), 4),
+                "test_glm_explode_accept_cos": round(float(_cos_sim(_masked_mean(bt_ba, exp_b) - _masked_mean(bt_ba, acc_b), openneuro_data["bart_test_glm_explode_accept"])), 4),
+                "test_glm_cashout_accept_cos": round(float(_cos_sim(_masked_mean(bt_ba, cash_b) - _masked_mean(bt_ba, acc_b), openneuro_data["bart_test_glm_cashout_accept"])), 4),
+                "test_fc_r": round(float(_fc_corr(bd_ba[T_CUE:], openneuro_data["bart_test_fc"])), 4),
+            }
+
+        # P6: ds000212 ASD ToM & Moral Intention
+        if "ds212" in ext_b and "d212_test_fb_belief_photo" in openneuro_data:
+            b_2 = ext_b["ds212"]
+            wr_2 = jnp.asarray([onp.arange(T_CUE + e * T_EP_212 + 10, T_CUE + e * T_EP_212 + 14) for e in range(N_EP_212)])
+            wb_2 = jnp.asarray([onp.arange(T_CUE + e * T_EP_212 + 5, T_CUE + e * T_EP_212 + 14) for e in range(N_EP_212)])
+            _, d_2 = rollout_multitask(core_mat, static, make_zero_state(b_2[0].shape[1], hp, max_lag), b_2[0], hp, use_checkpoint=False)
+            m1_2 = jnp.mean(d_2.y[:, :, m1_idx, 0], axis=-1)
+            p_2 = jax.nn.sigmoid(core_mat.readout_scale * jnp.mean(m1_2[wr_2, :], axis=1).T + core_mat.readout_bias)
+            bd_2 = d_2.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(d_2.y ** 2, axis=-1) + 1e-8)
+            be_2 = jnp.swapaxes(jnp.mean(bd_2[wb_2, :, :], axis=1), 0, 1)
+            p2_np, t2_np = onp.asarray(p_2), onp.asarray(b_2[1])
+            bel_np, cf_np, ut_np = onp.asarray(b_2[2]), onp.asarray(b_2[7]), onp.asarray(b_2[8])
+            mbc = (bel_np > 0.5) & (cf_np > 0.5)
+            mpc = (bel_np < 0.5) & (cf_np > 0.5)
+            mut = ut_np > 0.5
+            out["ds000212_tom_test"] = {
+                "beh_auroc_all": round(_compute_auroc_np(p2_np, t2_np), 4),
+                "beh_auroc_belief_conflict": round(_compute_auroc_np(p2_np[mbc], t2_np[mbc]), 4) if mbc.any() else 0.5,
+                "beh_auroc_photo_conflict": round(_compute_auroc_np(p2_np[mpc], t2_np[mpc]), 4) if mpc.any() else 0.5,
+                "beh_auroc_upd_true": round(_compute_auroc_np(p2_np[mut], t2_np[mut]), 4) if mut.any() else 0.5,
+                "test_glm_fb_belief_photo_cos": round(float(_cos_sim(_masked_mean(be_2, b_2[2]) - _masked_mean(be_2, 1.0 - b_2[2]), openneuro_data["d212_test_fb_belief_photo"])), 4),
+                "test_glm_dis_acc_int_harm_cos": round(float(_cos_sim(_masked_mean(be_2, b_2[3]) - _masked_mean(be_2, b_2[4]), openneuro_data["d212_test_dis_acc_int_harm"])), 4),
+                "test_glm_dis_harm_neutral_cos": round(float(_cos_sim(_masked_mean(be_2, b_2[5]) - _masked_mean(be_2, b_2[6]), openneuro_data["d212_test_dis_harm_neutral"])), 4),
+                "test_fc_r": round(float(_fc_corr(bd_2[T_CUE:], openneuro_data["d212_test_fc"])), 4),
+            }
+
     return out
 
 
@@ -871,11 +1073,37 @@ def train_multitask(
     p_counts = count_trainable_params(params, freeze_region_embed=freeze_embed)
 
     m1_idx = jnp.asarray([i for i in M1_NODES if i < n_regions] or [0], dtype=jnp.int32)
+    m1_lh_idx = jnp.asarray([i for i in M1_LH_NODES if i < n_regions] or [0], dtype=jnp.int32)
+    m1_rh_idx = jnp.asarray([i for i in M1_RH_NODES if i < n_regions] or [0], dtype=jnp.int32)
     a1_idx = jnp.asarray([i for i in A1_NODES if i < n_regions] or [0], dtype=jnp.int32)
     pfc_idx = jnp.asarray([i for i in PFC_NODES if i < n_regions] or [min(2, n_regions - 1)], dtype=jnp.int32)
     assoc_idx = jnp.asarray([i for i in ASSOC_PRED_NODES if i < n_regions] or [min(2, n_regions - 1)], dtype=jnp.int32)
     win_idx = jnp.asarray(
         [onp.arange(T_CUE + j * T_TRIAL + 2, T_CUE + j * T_TRIAL + 7) for j in range(N_TRIALS)]
+    )
+    win_stop_idx = jnp.asarray(
+        [onp.arange(T_CUE + j * T_TRIAL_STOP + 2, T_CUE + j * T_TRIAL_STOP + 9) for j in range(N_TRIALS)]
+    )
+    tau_stop_grid = jnp.arange(2, 9, dtype=jnp.int32)[None, None, :]
+    win_resp_sw = jnp.asarray(
+        [onp.arange(T_CUE_SW + j * T_TRIAL_SW + 8, T_CUE_SW + j * T_TRIAL_SW + 12) for j in range(N_TRIALS_SW)]
+    )
+    win_full_sw = jnp.asarray(
+        [onp.arange(T_CUE_SW + j * T_TRIAL_SW + 1, T_CUE_SW + j * T_TRIAL_SW + 12) for j in range(N_TRIALS_SW)]
+    )
+    win_stim_sw = jnp.asarray(
+        [onp.arange(T_CUE_SW + j * T_TRIAL_SW + 7, T_CUE_SW + j * T_TRIAL_SW + 12) for j in range(N_TRIALS_SW)]
+    )
+    dts_win_idx = jnp.asarray(
+        [onp.arange(T_CUE_DTS + j * T_TRIAL_DTS, T_CUE_DTS + j * T_TRIAL_DTS + T_ON_DTS) for j in range(N_TRIALS_DTS)]
+    )
+    dts_ramp_w = jnp.linspace(0.25, 1.0, T_ON_DTS - 4, dtype=jnp.float32)
+    dts_ramp_w = dts_ramp_w / jnp.sum(dts_ramp_w)
+    win_resp_212 = jnp.asarray(
+        [onp.arange(T_CUE + e * T_EP_212 + 10, T_CUE + e * T_EP_212 + 14) for e in range(N_EP_212)]
+    )
+    win_bold_212 = jnp.asarray(
+        [onp.arange(T_CUE + e * T_EP_212 + 5, T_CUE + e * T_EP_212 + 14) for e in range(N_EP_212)]
     )
     triu_i, triu_j = onp.triu_indices(n_regions, k=1)
     triu_i_j, triu_j_j = jnp.asarray(triu_i, dtype=jnp.int32), jnp.asarray(triu_j, dtype=jnp.int32)
@@ -962,6 +1190,137 @@ def train_multitask(
         l_fc = 1.0 - _fc_corr(bold_seq, open_dev["d3500_train_fc"])
         return l_beh + l_glm + 0.25 * l_fc + _basis_reg(up)
 
+    # --- Extended 6 Open-fMIND task losses (P1..P6) ---
+    has_stop = (cfg.w_stopsignal > 0.0) and ("d30_train_glm_stop_go" in open_dev)
+    has_4302 = (cfg.w_4302 > 0.0) and ("d4302_hc_train_sent_gt_rev" in open_dev)
+    has_sw = (cfg.w_taskswitch > 0.0) and ("d030sw_train_glm_sw_ns" in open_dev)
+    has_dts = (cfg.w_dts > 0.0) and ("dts_train_fc" in open_dev)
+    has_bart = (cfg.w_bart > 0.0) and ("bart_train_fc" in open_dev)
+    has_212 = (cfg.w_212 > 0.0) and ("d212_train_fb_belief_photo" in open_dev)
+    avh_blk = cfg.seeg_checkpoint_block if (cfg.seeg_checkpoint_block > 1 and cfg.avh_epoch_steps % cfg.seeg_checkpoint_block == 0) else 0
+
+    def loss_stopsignal(up: UnifiedParams, ext_b, go_dir_b, is_stop_b, ssd_b):
+        p_core = _materialize_core_params(up, n_regions, freeze_region_embed=freeze_embed)
+        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_b, hp, use_checkpoint=True)
+        m1_rh = jnp.mean(diag.y[:, :, m1_rh_idx, 0], axis=-1)
+        m1_lh = jnp.mean(diag.y[:, :, m1_lh_idx, 0], axis=-1)
+        lg_l = p_core.readout_scale * jnp.transpose(m1_rh[win_stop_idx, :], (2, 0, 1))[:, 2:, :] + p_core.readout_bias
+        lg_r = p_core.readout_scale * jnp.transpose(m1_lh[win_stop_idx, :], (2, 0, 1))[:, 2:, :] + p_core.readout_bias
+        gd_v, st_v, ssd_v = go_dir_b[:, 2:, None], is_stop_b[:, 2:, None], ssd_b[:, 2:, None]
+        go_m = (1.0 - st_v) * (tau_stop_grid <= 6).astype(jnp.float32)
+        st_m = st_v * (tau_stop_grid >= (ssd_v + 2)).astype(jnp.float32)
+        tot_m = go_m + 1.5 * st_m
+        tl, tr = go_m * (1.0 - gd_v), go_m * gd_v
+        bl = (jnp.maximum(lg_l, 0.0) - lg_l * tl + jnp.logaddexp(0.0, -jnp.abs(lg_l))) * jnp.where(tl > 0.5, 2.0, 1.0)
+        br = (jnp.maximum(lg_r, 0.0) - lg_r * tr + jnp.logaddexp(0.0, -jnp.abs(lg_r))) * jnp.where(tr > 0.5, 2.0, 1.0)
+        l_beh = 0.5 * jnp.sum((bl + br) * tot_m) / (jnp.sum(tot_m) + 1e-6)
+        if not cfg.supervise_openneuro_brain:
+            return l_beh + _basis_reg(up)
+        bd = diag.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(diag.y ** 2, axis=-1) + 1e-8)
+        bt = jnp.swapaxes(jnp.mean(bd[win_stop_idx, :, :], axis=1), 0, 1)[:, 2:, :]
+        bc = jnp.mean(bd[4:T_CUE, :, :], axis=(0, 1))
+        st2, go2, s2 = is_stop_b[:, 2:], 1.0 - is_stop_b[:, 2:], ssd_b[:, 2:]
+        es2, ls2 = st2 * (s2 <= 2).astype(jnp.float32), st2 * (s2 >= 3).astype(jnp.float32)
+        l_glm = (
+            0.45 * (1.0 - _cos_sim(_masked_mean(bt, es2) - _masked_mean(bt, go2), open_dev["d30_train_glm_stop_go"]))
+            + 0.15 * (1.0 - _cos_sim(_masked_mean(bt, ls2) - _masked_mean(bt, es2), open_dev["d30_train_glm_unsucc_succ"]))
+            + 0.15 * (1.0 - _cos_sim(_masked_mean(bt, go2) - bc, open_dev["d30_train_glm_go_base"]))
+        )
+        return l_beh + l_glm + 0.25 * (1.0 - _fc_corr(bd[T_CUE:], open_dev["d30_train_fc"])) + _basis_reg(up)
+
+    def loss_4302(up: UnifiedParams, stim_4c_btf):
+        p_core = _materialize_core_params(up, n_regions, freeze_region_embed=freeze_embed)
+        ext_4c = _build_audio_ext_seq(up.seeg, stim_4c_btf, n_regions, a1_idx, pfc_idx, rule_sp)
+        _, diag = rollout_multitask(
+            p_core, static, make_zero_state(stim_4c_btf.shape[0], hp, max_lag), ext_4c, hp,
+            use_checkpoint=True, checkpoint_block=avh_blk, inner_checkpoint=True,
+        )
+        w0 = cfg.seeg_warmup_steps
+        b4 = diag.hga_dendritic[w0:] + 0.5 * jnp.sqrt(jnp.mean(diag.y[w0:] ** 2, axis=-1) + 1e-8)
+        m4 = jnp.mean(b4.reshape(b4.shape[0], 4, stim_4c_btf.shape[0] // 4, n_regions), axis=(0, 2))
+        l_glm = (
+            0.40 * (1.0 - _cos_sim(m4[0] - m4[2], open_dev["d4302_hc_train_sent_gt_rev"]))
+            + 0.30 * (1.0 - _cos_sim(m4[0] - m4[1], open_dev["d4302_hc_train_sent_gt_word"]))
+            + 0.30 * (1.0 - _cos_sim(m4[2] - m4[3], open_dev["d4302_hc_train_rev_gt_wn"]))
+        )
+        return l_glm + 0.25 * (1.0 - _fc_corr(b4, open_dev["d4302_hc_train_fc"])) + _basis_reg(up)
+
+    def loss_taskswitch(up: UnifiedParams, ext_b, lbl_b, sw_b, inc_b, lcsi_b, _alt_b):
+        p_core = _materialize_core_params(up, n_regions, freeze_region_embed=freeze_embed)
+        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_b, hp, use_checkpoint=True)
+        m1 = jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1)
+        lg = p_core.readout_scale * jnp.mean(m1[win_resp_sw, :], axis=1).T + p_core.readout_bias
+        l_beh = _bce(lg[:, 1:], lbl_b[:, 1:], pos_w=1.0)
+        if not cfg.supervise_openneuro_brain:
+            return l_beh + _basis_reg(up)
+        bd = diag.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(diag.y ** 2, axis=-1) + 1e-8)
+        bf = jnp.swapaxes(jnp.mean(bd[win_full_sw, :, :], axis=1), 0, 1)[:, 1:]
+        bs = jnp.swapaxes(jnp.mean(bd[win_stim_sw, :, :], axis=1), 0, 1)[:, 1:]
+        msw, minc, mlo = sw_b[:, 1:], inc_b[:, 1:], lcsi_b[:, 1:]
+        l_glm = (
+            0.35 * (1.0 - _cos_sim(_masked_mean(bf, msw) - _masked_mean(bf, 1.0 - msw), open_dev["d030sw_train_glm_sw_ns"]))
+            + 0.20 * (1.0 - _cos_sim(_masked_mean(bs, minc) - _masked_mean(bs, 1.0 - minc), open_dev["d030sw_train_glm_incong_cong"]))
+            + 0.20 * (1.0 - _cos_sim(_masked_mean(bf, mlo) - _masked_mean(bf, 1.0 - mlo), open_dev["d030sw_train_glm_long_short_csi"]))
+        )
+        return l_beh + l_glm + 0.25 * (1.0 - _fc_corr(bd[T_CUE_SW:], open_dev["d030sw_train_fc"])) + _basis_reg(up)
+
+    def loss_dts(up: UnifiedParams, ext_b, lbl_r, vmask, unc_z, inc_d, diff_d):
+        p_core = _materialize_core_params(up, n_regions, freeze_region_embed=freeze_embed)
+        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_b, hp, use_checkpoint=True)
+        l_ch = min(DTS_M1_LEFT_CH, hp.d_model - 1)
+        dv_tb = p_core.readout_scale * (jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1) - jnp.mean(diag.y[:, :, m1_idx, l_ch], axis=-1))
+        dv_acc = jnp.transpose(dv_tb[dts_win_idx, :], (2, 0, 1))[:, :, 4:]
+        bce_s = jnp.maximum(dv_acc, 0.0) - dv_acc * lbl_r[:, :, None] + jnp.logaddexp(0.0, -jnp.abs(dv_acc))
+        l_beh = jnp.sum(jnp.sum(bce_s * dts_ramp_w[None, None, :], axis=-1) * vmask) / (jnp.sum(vmask) + 1e-6)
+        if not cfg.supervise_openneuro_brain:
+            return l_beh + _basis_reg(up)
+        bd = diag.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(diag.y ** 2, axis=-1) + 1e-8)
+        bt = jnp.swapaxes(jnp.mean(bd[dts_win_idx[:, 2:], :, :], axis=1), 0, 1)
+        u_w = unc_z - jnp.mean(unc_z)
+        glm_u = jnp.sum(bt * u_w[..., None], axis=(0, 1)) / (jnp.sum(u_w * u_w) + 1e-6)
+        l_glm = (
+            0.25 * (1.0 - _cos_sim(glm_u, open_dev["dts_train_glm_unc"]))
+            + 0.25 * (1.0 - _cos_sim(_masked_mean(bt, inc_d) - _masked_mean(bt, 1.0 - inc_d), open_dev["dts_train_glm_conf"]))
+            + 0.25 * (1.0 - _cos_sim(_masked_mean(bt, diff_d) - _masked_mean(bt, 1.0 - diff_d), open_dev["dts_train_glm_rewdiff"]))
+        )
+        return l_beh + l_glm + 0.25 * (1.0 - _fc_corr(bd[T_CUE_DTS:], open_dev["dts_train_fc"])) + _basis_reg(up)
+
+    def loss_bart(up: UnifiedParams, ext_b, lbl_cash_b, dec_mask_b, is_acc_b, is_exp_b, is_cash_b, pval_b):
+        logits, bold_tr, _, bold_seq = _trial_feats(up, ext_b)
+        bce = jnp.maximum(logits, 0.0) - logits * lbl_cash_b + jnp.logaddexp(0.0, -jnp.abs(logits))
+        w_b = dec_mask_b * jnp.where(lbl_cash_b > 0.5, 2.5, 1.0)
+        l_beh = jnp.sum(bce * w_b) / (jnp.sum(w_b) + 1e-6)
+        if not cfg.supervise_openneuro_brain:
+            return l_beh + _basis_reg(up)
+        pm = jnp.sum(pval_b * is_acc_b) / (jnp.sum(is_acc_b) + 1e-6)
+        wr = (pval_b - pm) * is_acc_b
+        glm_r = jnp.sum(bold_tr * wr[..., None], axis=(0, 1)) / (jnp.sum(jnp.abs(wr)) + 1e-6)
+        l_glm = (
+            0.35 * (1.0 - _cos_sim(glm_r, open_dev["bart_train_glm_risk_param"]))
+            + 0.35 * (1.0 - _cos_sim(_masked_mean(bold_tr, is_exp_b) - _masked_mean(bold_tr, is_acc_b), open_dev["bart_train_glm_explode_accept"]))
+            + 0.20 * (1.0 - _cos_sim(_masked_mean(bold_tr, is_cash_b) - _masked_mean(bold_tr, is_acc_b), open_dev["bart_train_glm_cashout_accept"]))
+        )
+        return l_beh + l_glm + 0.25 * (1.0 - _fc_corr(bold_seq, open_dev["bart_train_fc"])) + _basis_reg(up)
+
+    def loss_212(up: UnifiedParams, ext_b, lbl_b, bel_b, ah_b, ih_b, hm_b, nu_b, cf_b, ut_b):
+        p_core = _materialize_core_params(up, n_regions, freeze_region_embed=freeze_embed)
+        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_b, hp, use_checkpoint=True)
+        m1 = jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1)
+        lg = p_core.readout_scale * jnp.mean(m1[win_resp_212, :], axis=1).T + p_core.readout_bias
+        bce_r = jnp.maximum(lg, 0.0) - lg * lbl_b + jnp.logaddexp(0.0, -jnp.abs(lg))
+        ep_w = 1.0 + 0.75 * cf_b + 0.50 * ut_b
+        l_beh = jnp.sum(bce_r * ep_w) / (jnp.sum(ep_w) + 1e-6)
+        if not cfg.supervise_openneuro_brain:
+            return l_beh + _basis_reg(up)
+        bd = diag.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(diag.y ** 2, axis=-1) + 1e-8)
+        be = jnp.swapaxes(jnp.mean(bd[win_bold_212, :, :], axis=1), 0, 1)
+        l_glm = (
+            0.50 * (1.0 - _cos_sim(_masked_mean(be, bel_b) - _masked_mean(be, 1.0 - bel_b), open_dev["d212_train_fb_belief_photo"]))
+            + 0.20 * (1.0 - _cos_sim(_masked_mean(be, ah_b) - _masked_mean(be, ih_b), open_dev["d212_train_dis_acc_int_harm"]))
+            + 0.20 * (1.0 - _cos_sim(_masked_mean(be, hm_b) - _masked_mean(be, nu_b), open_dev["d212_train_dis_harm_neutral"]))
+        )
+        return l_beh + l_glm + 0.25 * (1.0 - _fc_corr(bd[T_CUE:], open_dev["d212_train_fc"])) + _basis_reg(up)
+
     seeg_t_ep = int(seeg_proc["speech_stim_train"].shape[1])
     seeg_blk = cfg.seeg_checkpoint_block if (cfg.seeg_checkpoint_block > 1 and seeg_t_ep % cfg.seeg_checkpoint_block == 0) else 0
     pw_sp = seeg_dev["speech_parcel_weight"]
@@ -1003,13 +1362,24 @@ def train_multitask(
         return jax.tree_util.tree_map(lambda x: x / nrm, g)
 
     w_mu_eff = cfg.w_seeg_music if has_music else 0.0
-    w_sum = max(cfg.w_116 + cfg.w_148 + cfg.w_3500 + cfg.w_seeg_speech + w_mu_eff, 1e-8)
+    w_st_eff = cfg.w_stopsignal if has_stop else 0.0
+    w_43_eff = cfg.w_4302 if has_4302 else 0.0
+    w_sw_eff = cfg.w_taskswitch if has_sw else 0.0
+    w_dt_eff = cfg.w_dts if has_dts else 0.0
+    w_ba_eff = cfg.w_bart if has_bart else 0.0
+    w_21_eff = cfg.w_212 if has_212 else 0.0
+    w_sum = max(
+        cfg.w_116 + cfg.w_148 + cfg.w_3500 + cfg.w_seeg_speech + w_mu_eff
+        + w_st_eff + w_43_eff + w_sw_eff + w_dt_eff + w_ba_eff + w_21_eff,
+        1e-8,
+    )
 
     with jax.default_matmul_precision(cfg.matmul_precision):
         @jax.jit
-        def train_step(up, opt_st, b116, b148, b3500, bsp, bmu, lr):
+        def train_step(up, opt_st, b116, b148, b3500, bsp, bmu, b_ext, lr):
             grads_acc = jax.tree_util.tree_map(jnp.zeros_like, up)
             l1 = l2 = l3 = l4 = l5 = jnp.float32(0.0)
+            l_st = l_43 = l_sw = l_dt = l_ba = l_21 = jnp.float32(0.0)
             if cfg.w_116 > 0.0:
                 l1, g1 = jax.value_and_grad(loss_116)(up, *b116)
                 g1_u = _norm_tree(g1) if cfg.balanced_grad else g1
@@ -1044,6 +1414,30 @@ def train_multitask(
                     )(up, bmu[0], bmu[1])
                 g5_u = _norm_tree(g5) if cfg.balanced_grad else g5
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_mu_eff / w_sum) * b, grads_acc, g5_u)
+            if has_stop:
+                l_st, g_st = jax.value_and_grad(loss_stopsignal)(up, *b_ext["stopsignal"])
+                g_st_u = _norm_tree(g_st) if cfg.balanced_grad else g_st
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_st_eff / w_sum) * b, grads_acc, g_st_u)
+            if has_4302:
+                l_43, g_43 = jax.value_and_grad(loss_4302)(up, b_ext["d4302"])
+                g_43_u = _norm_tree(g_43) if cfg.balanced_grad else g_43
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_43_eff / w_sum) * b, grads_acc, g_43_u)
+            if has_sw:
+                l_sw, g_sw = jax.value_and_grad(loss_taskswitch)(up, *b_ext["taskswitch"])
+                g_sw_u = _norm_tree(g_sw) if cfg.balanced_grad else g_sw
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_sw_eff / w_sum) * b, grads_acc, g_sw_u)
+            if has_dts:
+                l_dt, g_dt = jax.value_and_grad(loss_dts)(up, *b_ext["dts"])
+                g_dt_u = _norm_tree(g_dt) if cfg.balanced_grad else g_dt
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_dt_eff / w_sum) * b, grads_acc, g_dt_u)
+            if has_bart:
+                l_ba, g_ba = jax.value_and_grad(loss_bart)(up, *b_ext["bart"])
+                g_ba_u = _norm_tree(g_ba) if cfg.balanced_grad else g_ba
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_ba_eff / w_sum) * b, grads_acc, g_ba_u)
+            if has_212:
+                l_21, g_21 = jax.value_and_grad(loss_212)(up, *b_ext["ds212"])
+                g_21_u = _norm_tree(g_21) if cfg.balanced_grad else g_21
+                grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_21_eff / w_sum) * b, grads_acc, g_21_u)
             # Re-normalize combined gradient so AdamW eps/weight-decay ratio is IDENTICAL across arms!
             if cfg.balanced_grad:
                 grads_acc = _norm_tree(grads_acc)
@@ -1055,7 +1449,7 @@ def train_multitask(
                 up_n = up_n._replace(
                     lowrank=up_n.lowrank._replace(region_embed=up.lowrank.region_embed)
                 )
-            return up_n, opt_n, (l1, l2, l3, l4, l5), gn
+            return up_n, opt_n, (l1, l2, l3, l4, l5, l_st, l_43, l_sw, l_dt, l_ba, l_21), gn
 
         rng_ev = onp.random.default_rng(777)
         ev_b = min(32, max(16, cfg.batch_openneuro * 2))
@@ -1064,6 +1458,17 @@ def train_multitask(
             sample_ds000148_batch(rng_ev, ev_b, cfg.d_model, n_regions),
             sample_ds003500_batch(rng_ev, ev_b, cfg.d_model, n_regions),
         )
+        ev_ext: Dict[str, Any] = {}
+        if "d30_test_glm_stop_go" in open_dev:
+            ev_ext["stopsignal"] = sample_ds000030_stopsignal_batch(rng_ev, max(ev_b, 32), cfg.d_model, n_regions)
+        if "d030sw_test_glm_sw_ns" in open_dev:
+            ev_ext["taskswitch"] = sample_ds000030_taskswitch_batch(rng_ev, max(ev_b, 32), cfg.d_model, n_regions)
+        if "dts_test_fc" in open_dev:
+            ev_ext["dts"] = sample_ds001715_dts_batch(rng_ev, 48, cfg.d_model, n_regions, noise_std=cfg.dts_noise_std)
+        if "bart_test_fc" in open_dev:
+            ev_ext["bart"] = sample_ds000030_bart_batch(rng_ev, ev_b, cfg.d_model, n_regions)
+        if "d212_test_fb_belief_photo" in open_dev:
+            ev_ext["ds212"] = sample_ds000212_tom_batch(rng_ev, ev_b, cfg.d_model, n_regions)
 
         sp_stim_tr, sp_hga_tr = seeg_proc["speech_stim_train"], seeg_proc["speech_hga_train"]
         sp_pt_tr = seeg_proc.get("speech_nextword_tgt_train") if has_lex_pred else None
@@ -1079,6 +1484,7 @@ def train_multitask(
 
         opt_st = _adamw_init(params)
         rng_tr = onp.random.default_rng(cfg.seed + 100)
+        rng_ext = onp.random.default_rng(cfg.seed + 200)
         step_ms = []
         loss_trace = []
 
@@ -1098,6 +1504,19 @@ def train_multitask(
                 if has_music_pred
                 else (jnp.asarray(mu_stim_tr[i_mu]), jnp.asarray(mu_hga_tr[i_mu]))
             )
+            b_ext: Dict[str, Any] = {}
+            if has_stop:
+                b_ext["stopsignal"] = sample_ds000030_stopsignal_batch(rng_ext, cfg.batch_openneuro, cfg.d_model, n_regions)
+            if has_4302:
+                b_ext["d4302"] = make_ds004302_speech_hierarchy_batch(sp_stim_tr, rng_ext, B=cfg.batch_4302, t_steps=cfg.avh_epoch_steps)
+            if has_sw:
+                b_ext["taskswitch"] = sample_ds000030_taskswitch_batch(rng_ext, cfg.batch_openneuro, cfg.d_model, n_regions)
+            if has_dts:
+                b_ext["dts"] = sample_ds001715_dts_batch(rng_ext, cfg.batch_openneuro, cfg.d_model, n_regions, noise_std=cfg.dts_noise_std)[:6]
+            if has_bart:
+                b_ext["bart"] = sample_ds000030_bart_batch(rng_ext, cfg.batch_openneuro, cfg.d_model, n_regions)
+            if has_212:
+                b_ext["ds212"] = sample_ds000212_tom_batch(rng_ext, cfg.batch_openneuro, cfg.d_model, n_regions)
 
             if s < cfg.warmup_steps:
                 lr_v = cfg.lr_max * (s + 1) / max(cfg.warmup_steps, 1)
@@ -1106,15 +1525,16 @@ def train_multitask(
                 lr_v = cfg.lr_min + (cfg.lr_max - cfg.lr_min) * cos_d
 
             t0 = time.perf_counter()
-            params, opt_st, (l1, l2, l3, l4, l5), gn = train_step(
-                params, opt_st, b116, b148, b3500, bsp, bmu, jnp.float32(lr_v)
+            params, opt_st, losses_all, gn = train_step(
+                params, opt_st, b116, b148, b3500, bsp, bmu, b_ext, jnp.float32(lr_v)
             )
+            l1, l2, l3, l4, l5, l_st, l_43, l_sw, l_dt, l_ba, l_21 = losses_all
             jax.block_until_ready(l1)
             if s >= 1:
                 step_ms.append((time.perf_counter() - t0) * 1000.0)
 
             if s == 0 or (s + 1) % max(cfg.eval_every, 1) == 0 or s == cfg.n_steps - 1:
-                loss_trace.append({
+                row_tr = {
                     "step": int(s),
                     "l116": round(float(l1), 4),
                     "l148": round(float(l2), 4),
@@ -1122,16 +1542,26 @@ def train_multitask(
                     "lspeech": round(float(l4), 4),
                     "lmusic": round(float(l5), 4),
                     "gnorm": round(float(gn), 4),
-                })
+                }
+                ext_log = []
+                for flag, k_l, v_l in (
+                    (has_stop, "lstop", l_st), (has_4302, "l4302", l_43), (has_sw, "lsw", l_sw),
+                    (has_dts, "ldts", l_dt), (has_bart, "lbart", l_ba), (has_212, "l212", l_21),
+                ):
+                    if flag:
+                        row_tr[k_l] = round(float(v_l), 4)
+                        ext_log.append(f"{k_l}={float(v_l):.3f}")
+                loss_trace.append(row_tr)
                 if verbose:
+                    ext_s = (" | " + " ".join(ext_log)) if ext_log else ""
                     print(
                         f"step {s:4d}/{cfg.n_steps} | l116={float(l1):.3f} l148={float(l2):.3f} "
-                        f"l3500={float(l3):.3f} lsp={float(l4):.3f} lmu={float(l5):.3f}",
+                        f"l3500={float(l3):.3f} lsp={float(l4):.3f} lmu={float(l5):.3f}{ext_s}",
                         flush=True,
                     )
 
         final_eval = evaluate_multitask(
-            params, static, hp, max_lag, cfg, open_dev, seeg_dev, L_eeg, ev_open
+            params, static, hp, max_lag, cfg, open_dev, seeg_dev, L_eeg, ev_open, eval_batches_ext=ev_ext
         )
 
     mem = jax.devices()[0].memory_stats() or {}

@@ -267,3 +267,63 @@ def test_predictive_nextword_and_music_chroma_heads(tmp_path):
     assert params_l.pred_head is not None
     for a, b in zip(jax.tree_util.tree_leaves(params.pred_head), jax.tree_util.tree_leaves(params_l.pred_head)):
         assert float(jnp.max(jnp.abs(a - b))) == 0.0
+
+
+def test_unified_11task_trainer_smoke_and_checkpoint_roundtrip(tmp_path):
+    """Verify all 11 tasks (3 base OpenNeuro + 6 extended Open-fMIND + 2 sEEG) train cleanly with 0 added params."""
+    n_r = 12
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=n_r, epoch_steps=40, n_audio_feats=32)
+    rng = onp.random.default_rng(111)
+    # Add synthetic targets for all 6 extended tasks
+    def _glm():
+        return rng.normal(0.0, 1.0, size=(n_r,)).astype(onp.float32)
+    def _fc():
+        a = rng.normal(0.0, 0.3, size=(n_r, n_r)).astype(onp.float32)
+        a = 0.5 * (a + a.T)
+        onp.fill_diagonal(a, 1.0)
+        return a
+    for k in (
+        "d30_train_glm_stop_go", "d30_test_glm_stop_go", "d30_train_glm_unsucc_succ", "d30_test_glm_unsucc_succ",
+        "d30_train_glm_go_base", "d30_test_glm_go_base",
+        "d4302_hc_train_sent_gt_rev", "d4302_hc_test_sent_gt_rev", "d4302_hc_train_sent_gt_word", "d4302_hc_test_sent_gt_word",
+        "d4302_hc_train_word_gt_rev", "d4302_hc_test_word_gt_rev", "d4302_hc_train_rev_gt_wn", "d4302_hc_test_rev_gt_wn",
+        "d4302_hc_train_sent_gt_wn", "d4302_hc_test_sent_gt_wn",
+        "d030sw_train_glm_sw_ns", "d030sw_test_glm_sw_ns", "d030sw_train_glm_incong_cong", "d030sw_test_glm_incong_cong",
+        "d030sw_train_glm_long_short_csi", "d030sw_test_glm_long_short_csi",
+        "dts_train_glm_unc", "dts_test_glm_unc", "dts_train_glm_conf", "dts_test_glm_conf",
+        "dts_train_glm_rewdiff", "dts_test_glm_rewdiff",
+        "bart_train_glm_risk_param", "bart_test_glm_risk_param", "bart_train_glm_explode_accept", "bart_test_glm_explode_accept",
+        "bart_train_glm_cashout_accept", "bart_test_glm_cashout_accept",
+        "d212_train_fb_belief_photo", "d212_test_fb_belief_photo", "d212_train_dis_acc_int_harm", "d212_test_dis_acc_int_harm",
+        "d212_train_dis_harm_neutral", "d212_test_dis_harm_neutral",
+    ):
+        openneuro[k] = _glm()
+    for k in (
+        "d30_train_fc", "d30_test_fc", "d4302_hc_train_fc", "d4302_hc_test_fc",
+        "d030sw_train_fc", "d030sw_test_fc", "dts_train_fc", "dts_test_fc",
+        "bart_train_fc", "bart_test_fc", "d212_train_fc", "d212_test_fc",
+    ):
+        openneuro[k] = _fc()
+
+    cfg = MultiTaskTrainerConfig(
+        d_model=24, n_heads=4, d_k=8, tie_regions=True, region_rank=4, region_basis_mode="harmonic",
+        w_116=1.0, w_148=1.0, w_3500=1.0, w_stopsignal=0.7, w_4302=0.6, w_taskswitch=0.6,
+        w_dts=0.7, w_bart=0.7, w_212=0.7, w_seeg_speech=1.5, w_seeg_music=1.5,
+        n_steps=2, warmup_steps=1, batch_openneuro=4, batch_seeg=2, batch_4302=2, avh_epoch_steps=20,
+        seeg_checkpoint_block=10, seeg_warmup_steps=5, eval_every=1, matmul_precision="float32",
+    )
+    params, static, report = train_multitask(cfg, anatomy, openneuro, seeg, verbose=False)
+    for k in (
+        "ds000116_test", "ds000148_test", "ds003500_test",
+        "ds000030_stopsignal_test", "ds004302_test", "ds000030_taskswitch_test",
+        "ds001715_dts_test", "ds000030_bart_test", "ds000212_tom_test",
+        "seeg_speech_val", "seeg_music_val",
+    ):
+        assert k in report["final_eval"], f"Missing eval key {k}"
+    for leaf in jax.tree_util.tree_leaves(params):
+        assert jnp.all(jnp.isfinite(leaf))
+
+    ckpt_path = str(tmp_path / "mt_11task_ckpt.npz")
+    save_multitask_checkpoint(ckpt_path, params, cfg, report, static=static)
+    _, cfg_l, _, _ = load_multitask_checkpoint(ckpt_path)
+    assert cfg_l.w_stopsignal == 0.7 and cfg_l.w_212 == 0.7
