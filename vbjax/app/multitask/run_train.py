@@ -63,6 +63,13 @@ def main():
                     help="Disable only neural supervision for these tasks; keep behavior training and evaluation.")
     ap.add_argument("--no-tribe", action="store_true")
     ap.add_argument("--no-balanced-grad", action="store_true")
+    ap.add_argument("--bold-mode", default="instant", choices=["instant", "hrf", "bw"])
+    ap.add_argument("--freeze-conn-mult", action="store_true")
+    ap.add_argument("--tie-node-bias", action="store_true")
+    ap.add_argument("--tie-prec-beta", action="store_true")
+    ap.add_argument("--supervise-d3500-conj-feat", action="store_true")
+    ap.add_argument("--seeg-readout-mode", default="scalar", choices=["scalar", "linear_y"])
+    ap.add_argument("--p300-window-mode", default="legacy_early", choices=["legacy_early", "late_300_500ms"])
     ap.add_argument("--precision", default="tensorfloat32")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
@@ -112,6 +119,13 @@ def main():
         use_tribe_features=not args.no_tribe,
         include_seeg_music=args.w_seeg_music > 0.0,
         balanced_grad=not args.no_balanced_grad,
+        bold_mode=args.bold_mode,
+        freeze_conn_mult=args.freeze_conn_mult,
+        tie_node_bias=args.tie_node_bias,
+        tie_prec_beta=args.tie_prec_beta,
+        supervise_d3500_conj_feat=args.supervise_d3500_conj_feat,
+        seeg_readout_mode=args.seeg_readout_mode,
+        p300_window_mode=args.p300_window_mode,
         matmul_precision=args.precision,
         seed=args.seed,
     )

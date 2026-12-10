@@ -543,3 +543,246 @@ def test_trainer_handles_v3_npz_string_and_scalar_metadata():
     assert meta["music_pred_boundary_purged"] is True
     assert "val_nextchroma_cos" in report["final_eval"]["seeg_music_val"]
 
+
+def test_anti_memorization_controls_freeze_conn_mult_tie_bias_and_tie_prec_beta():
+    """Verify exact zero updates on frozen conn_log_mult, tied regional values, and active_total reductions."""
+    from vbjax.app.multitask.trainer import (
+        _materialize_core_params,
+        count_trainable_params,
+        init_unified_params,
+    )
+
+    n_r, dm = 8, 12
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=n_r, epoch_steps=20, n_audio_feats=16)
+    base_cfg = MultiTaskTrainerConfig(
+        d_model=dm, n_heads=2, d_k=4, n_steps=2, warmup_steps=1,
+        batch_openneuro=2, batch_seeg=2, seeg_checkpoint_block=10,
+        seeg_warmup_steps=4, use_tribe_features=False, include_seeg_music=False,
+        w_seeg_music=0.0, weight_decay=1e-2, eval_every=1, matmul_precision="float32",
+    )
+    ctrl_cfg = base_cfg._replace(
+        freeze_conn_mult=True,
+        tie_node_bias=True,
+        tie_prec_beta=True,
+    )
+
+    p_base, st_base, _, _ = init_unified_params(
+        base_cfg, jax.random.PRNGKey(base_cfg.seed), anatomy["c_anat"],
+        anatomy["lengths"], anatomy["h_lvl"], n_audio_feats=16,
+    )
+    p_ctrl_init, st_ctrl, _, _ = init_unified_params(
+        ctrl_cfg, jax.random.PRNGKey(ctrl_cfg.seed), anatomy["c_anat"],
+        anatomy["lengths"], anatomy["h_lvl"], n_audio_feats=16,
+    )
+    c_base = count_trainable_params(p_base, c_anat=st_base.C_anat, precision_mode=base_cfg.precision_mode)
+    c_ctrl = count_trainable_params(
+        p_ctrl_init,
+        c_anat=st_ctrl.C_anat,
+        precision_mode=ctrl_cfg.precision_mode,
+        freeze_conn_mult=True,
+        tie_node_bias=True,
+        tie_prec_beta=True,
+    )
+    n_nonzero_edges = int(onp.count_nonzero(st_base.C_anat))
+    expected_drop = n_nonzero_edges + (n_r - 1) * dm + (n_r - 1)
+    assert c_base["active_total"] - c_ctrl["active_total"] == expected_drop
+
+    # Untied parameter struct passed with tie flags must also report identical active_total reduction
+    c_base_flagged = count_trainable_params(
+        p_base,
+        c_anat=st_base.C_anat,
+        precision_mode=base_cfg.precision_mode,
+        freeze_conn_mult=True,
+        tie_node_bias=True,
+        tie_prec_beta=True,
+    )
+    assert c_base_flagged["active_total"] == c_ctrl["active_total"]
+
+    params_tr, _, report = train_multitask(ctrl_cfg, anatomy, openneuro, seeg, verbose=False)
+    assert report["param_counts"]["active_total"] == c_ctrl["active_total"]
+    # Frozen conn_log_mult must stay bit-for-bit identical to init even with weight_decay=1e-2
+    onp.testing.assert_array_equal(
+        onp.asarray(params_tr.core.conn_log_mult),
+        onp.asarray(p_ctrl_init.core.conn_log_mult),
+    )
+    # Tied b_node and prec_log_beta have shape (1, dm) and (1,) and materialize identically across all regions
+    assert params_tr.core.b_node.shape == (1, dm)
+    assert params_tr.core.prec_log_beta.shape == (1,)
+    mat = _materialize_core_params(
+        params_tr, n_r, freeze_conn_mult=True, tie_node_bias=True, tie_prec_beta=True
+    )
+    assert mat.b_node.shape == (n_r, dm)
+    assert mat.prec_log_beta.shape == (n_r,)
+    for r in range(1, n_r):
+        onp.testing.assert_array_equal(onp.asarray(mat.b_node[r]), onp.asarray(mat.b_node[0]))
+        assert float(mat.prec_log_beta[r]) == float(mat.prec_log_beta[0])
+
+
+def test_supervise_d3500_conj_feat_false_default_invariance():
+    """Replacing d3500_train_glm_conj_feat with noise gives bitwise-identical updates by default."""
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=8, epoch_steps=20, n_audio_feats=16)
+    cfg = MultiTaskTrainerConfig(
+        d_model=12, n_heads=2, d_k=4, n_steps=2, warmup_steps=1,
+        batch_openneuro=2, batch_seeg=2, seeg_checkpoint_block=10,
+        seeg_warmup_steps=4, use_tribe_features=False, include_seeg_music=False,
+        w_116=0.0, w_148=0.0, w_3500=1.0, w_seeg_speech=0.0, w_seeg_music=0.0,
+        balanced_grad=False, weight_decay=0.0, eval_every=1, matmul_precision="float32",
+    )
+    assert cfg.supervise_d3500_conj_feat is False
+
+    rng = onp.random.default_rng(999)
+    open_perturbed = dict(openneuro)
+    open_perturbed["d3500_train_glm_conj_feat"] = rng.normal(0.0, 5.0, size=(8,)).astype(onp.float32)
+
+    p1, _, rep1 = train_multitask(cfg, anatomy, openneuro, seeg, verbose=False)
+    p2, _, rep2 = train_multitask(cfg, anatomy, open_perturbed, seeg, verbose=False)
+    for a, b in zip(jax.tree_util.tree_leaves(p1), jax.tree_util.tree_leaves(p2), strict=True):
+        onp.testing.assert_array_equal(a, b)
+    # Eval still reports train & test conj>feat honestly
+    assert "train_glm_conj_feat_cos" in rep1["final_eval"]["ds003500_test"]
+    assert "test_glm_conj_feat_cos" in rep1["final_eval"]["ds003500_test"]
+    assert rep1["final_eval"]["ds003500_test"]["train_glm_conj_feat_cos"] != rep2["final_eval"]["ds003500_test"]["train_glm_conj_feat_cos"]
+
+    # Enabling supervise_d3500_conj_feat=True MUST respond to d3500_train_glm_conj_feat
+    p3, _, _ = train_multitask(cfg._replace(supervise_d3500_conj_feat=True), anatomy, openneuro, seeg, verbose=False)
+    p4, _, _ = train_multitask(cfg._replace(supervise_d3500_conj_feat=True), anatomy, open_perturbed, seeg, verbose=False)
+    assert any(
+        not onp.array_equal(onp.asarray(a), onp.asarray(b))
+        for a, b in zip(jax.tree_util.tree_leaves(p3), jax.tree_util.tree_leaves(p4), strict=True)
+    )
+
+
+@pytest.mark.parametrize("bold_mode", ["hrf", "bw"])
+def test_bold_mode_end_to_end_trainer_smoke_and_checkpoint_roundtrip(bold_mode, tmp_path):
+    """2-step run with bold_mode='hrf'|'bw' gives finite losses/grads, test_fc_resid_r, and checkpoint roundtrip."""
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=8, epoch_steps=20, n_audio_feats=16)
+    cfg = MultiTaskTrainerConfig(
+        d_model=12, n_heads=2, d_k=4, n_steps=2, warmup_steps=1,
+        batch_openneuro=2, batch_seeg=2, seeg_checkpoint_block=10,
+        seeg_warmup_steps=4, use_tribe_features=False, include_seeg_music=False,
+        w_seeg_music=0.0, bold_mode=bold_mode, eval_every=1, matmul_precision="float32",
+    )
+    params, static, report = train_multitask(cfg, anatomy, openneuro, seeg, verbose=False)
+
+    for leaf in jax.tree_util.tree_leaves(params):
+        assert jnp.all(jnp.isfinite(leaf))
+    for row in report["loss_trace"]:
+        for k in ("l116", "l148", "l3500", "lspeech", "gnorm"):
+            assert onp.isfinite(row[k]), f"{bold_mode}: non-finite {k}={row[k]}"
+    for task_key in ("ds000116_test", "ds000148_test", "ds003500_test"):
+        ev = report["final_eval"][task_key]
+        assert "test_fc_r" in ev and onp.isfinite(ev["test_fc_r"])
+        assert "test_fc_resid_r" in ev and onp.isfinite(ev["test_fc_resid_r"])
+
+    ckpt_path = str(tmp_path / f"mt_{bold_mode}_ckpt.npz")
+    save_multitask_checkpoint(ckpt_path, params, cfg, report, static=static)
+    params_l, cfg_l, rep_l, _ = load_multitask_checkpoint(ckpt_path)
+    assert cfg_l == cfg
+    assert cfg_l.bold_mode == bold_mode
+    assert rep_l["final_eval"]["ds000116_test"]["test_fc_resid_r"] == report["final_eval"]["ds000116_test"]["test_fc_resid_r"]
+    for a, b in zip(jax.tree_util.tree_leaves(params), jax.tree_util.tree_leaves(params_l), strict=True):
+        onp.testing.assert_array_equal(a, b)
+
+
+def test_p300_window_mode_late_300_500ms_spacing_and_non_overlapping_window():
+    """Verify oddball SOA >= 600 ms and non-overlapping 300-500 ms (+12..+20) ERP window."""
+    from vbjax.app.multitask.trainer import (
+        N_TRIALS,
+        T_CUE,
+        T_ON,
+        T_TRIAL_116_LATE,
+        V1_NODES,
+        _ds000116_trial_windows,
+        sample_ds000116_batch,
+    )
+
+    dt_ms = 25.0
+    assert T_TRIAL_116_LATE * dt_ms >= 600.0
+    rng = onp.random.default_rng(71)
+    ext_late, lbl_late = sample_ds000116_batch(rng, B=4, dm=16, n_regions=8, p300_window_mode="late_300_500ms")
+    assert ext_late.shape == (T_CUE + N_TRIALS * T_TRIAL_116_LATE, 4, 8, 16)
+    assert lbl_late.shape == (4, N_TRIALS)
+
+    _, _, win_erp = _ds000116_trial_windows("late_300_500ms")
+    win_erp_np = onp.asarray(win_erp)
+    v1_0 = [i for i in V1_NODES if i < 8][0]
+    ext_np = onp.asarray(ext_late)
+    for j in range(N_TRIALS):
+        t0 = T_CUE + j * T_TRIAL_116_LATE
+        t_next = t0 + T_TRIAL_116_LATE
+        # Stimulus active on [t0, t0 + T_ON), strictly silent on [t0 + T_ON, t_next)
+        assert float(onp.abs(ext_np[t0 : t0 + T_ON, :, v1_0, 1:9]).max()) > 0.5
+        assert float(onp.abs(ext_np[t0 + T_ON : t_next, :, v1_0, 1:9]).max()) == 0.0
+        # ERP sampling window is +12..+20 (300-500 ms) strictly before next stimulus onset
+        assert int(win_erp_np[j, 0]) == t0 + 12
+        assert int(win_erp_np[j, -1]) == t0 + 19
+        assert int(win_erp_np[j, -1]) < t_next
+        assert (int(win_erp_np[j, 0]) - t0) * dt_ms == 300.0
+        assert (int(win_erp_np[j, -1]) + 1 - t0) * dt_ms == 500.0
+
+    # End-to-end 1-step smoke test with p300_window_mode='late_300_500ms'
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=8, epoch_steps=20, n_audio_feats=16)
+    cfg = MultiTaskTrainerConfig(
+        d_model=12, n_heads=2, d_k=4, n_steps=1, warmup_steps=1,
+        batch_openneuro=2, batch_seeg=2, seeg_checkpoint_block=10,
+        seeg_warmup_steps=4, use_tribe_features=False, include_seeg_music=False,
+        w_148=0.0, w_3500=0.0, w_seeg_speech=0.0, w_seeg_music=0.0,
+        p300_window_mode="late_300_500ms", eval_every=1, matmul_precision="float32",
+    )
+    params, _, report = train_multitask(cfg, anatomy, openneuro, seeg, verbose=False)
+    for leaf in jax.tree_util.tree_leaves(params):
+        assert jnp.all(jnp.isfinite(leaf))
+    assert onp.isfinite(report["final_eval"]["ds000116_test"]["test_p300_topo_cos"])
+
+
+def test_seeg_readout_mode_linear_y_and_legacy_checkpoint_compat(tmp_path):
+    """Verify linear_y sEEG readout trains/evaluates/roundtrips and legacy checkpoints still load cleanly."""
+    import json
+
+    n_r, dm = 8, 12
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=n_r, epoch_steps=20, n_audio_feats=16)
+    cfg = MultiTaskTrainerConfig(
+        d_model=dm, n_heads=2, d_k=4, n_steps=2, warmup_steps=1,
+        batch_openneuro=2, batch_seeg=2, seeg_checkpoint_block=10,
+        seeg_warmup_steps=4, use_tribe_features=False, include_seeg_music=True,
+        w_116=0.0, w_148=0.0, w_3500=0.0, w_seeg_speech=1.0, w_seeg_music=1.0,
+        seeg_readout_mode="linear_y", eval_every=1, matmul_precision="float32",
+    )
+    params, static, report = train_multitask(cfg, anatomy, openneuro, seeg, verbose=False)
+    assert params.seeg.W_seeg_y is not None
+    assert params.seeg.W_seeg_y.shape == (n_r, dm)
+    for leaf in jax.tree_util.tree_leaves(params):
+        assert jnp.all(jnp.isfinite(leaf))
+    assert onp.isfinite(report["final_eval"]["seeg_speech_val"]["val_r_cov_unseen"])
+    assert onp.isfinite(report["final_eval"]["seeg_music_val"]["val_r_cov_unseen"])
+
+    ckpt_path = str(tmp_path / "mt_linear_y_ckpt.npz")
+    save_multitask_checkpoint(ckpt_path, params, cfg, report, static=static)
+    params_l, cfg_l, _, _ = load_multitask_checkpoint(ckpt_path)
+    assert cfg_l == cfg
+    assert params_l.seeg.W_seeg_y is not None
+    onp.testing.assert_array_equal(onp.asarray(params.seeg.W_seeg_y), onp.asarray(params_l.seeg.W_seeg_y))
+
+    # Simulate pre-Stage-1A legacy checkpoint lacking new config keys and seeg__W_seeg_y
+    legacy_path = str(tmp_path / "mt_legacy_ckpt.npz")
+    raw = dict(onp.load(ckpt_path, allow_pickle=False))
+    raw.pop("seeg__W_seeg_y", None)
+    cfg_dict = json.loads(str(raw["meta__config_json"]))
+    for new_k in (
+        "bold_mode", "freeze_conn_mult", "tie_node_bias", "tie_prec_beta",
+        "supervise_d3500_conj_feat", "seeg_readout_mode", "p300_window_mode",
+    ):
+        cfg_dict.pop(new_k, None)
+    raw["meta__config_json"] = onp.array(json.dumps(cfg_dict))
+    onp.savez_compressed(legacy_path, **raw)
+
+    p_leg, cfg_leg, _, _ = load_multitask_checkpoint(legacy_path)
+    assert p_leg.seeg.W_seeg_y is None
+    assert cfg_leg.bold_mode == "instant"
+    assert cfg_leg.freeze_conn_mult is False
+    assert cfg_leg.tie_node_bias is False
+    assert cfg_leg.tie_prec_beta is False
+    assert cfg_leg.supervise_d3500_conj_feat is False
+    assert cfg_leg.seeg_readout_mode == "scalar"
+    assert cfg_leg.p300_window_mode == "legacy_early"
+
