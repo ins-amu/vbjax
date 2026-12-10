@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as onp
+import pytest
 
 from vbjax.app.multitask.trainer import (
     MultiTaskTrainerConfig,
@@ -215,6 +216,7 @@ def test_connectome_harmonic_basis_freezes_embed_and_respects_sc(tmp_path):
     save_multitask_checkpoint(ckpt_path, params, cfg, report, static=static)
     params_l, cfg_l, _, _ = load_multitask_checkpoint(ckpt_path)
     assert cfg_l.region_basis_mode == "harmonic"
+    assert params_l.lowrank is not None
     assert onp.array_equal(onp.asarray(params_l.lowrank.region_embed), onp.asarray(h_real))
 
 
@@ -288,6 +290,7 @@ def test_unified_11task_trainer_smoke_and_checkpoint_roundtrip(tmp_path):
         "d4302_hc_train_sent_gt_rev", "d4302_hc_test_sent_gt_rev", "d4302_hc_train_sent_gt_word", "d4302_hc_test_sent_gt_word",
         "d4302_hc_train_word_gt_rev", "d4302_hc_test_word_gt_rev", "d4302_hc_train_rev_gt_wn", "d4302_hc_test_rev_gt_wn",
         "d4302_hc_train_sent_gt_wn", "d4302_hc_test_sent_gt_wn",
+        "d4302_hc_train_word_gt_wn", "d4302_hc_test_word_gt_wn",
         "d030sw_train_glm_sw_ns", "d030sw_test_glm_sw_ns", "d030sw_train_glm_incong_cong", "d030sw_test_glm_incong_cong",
         "d030sw_train_glm_long_short_csi", "d030sw_test_glm_long_short_csi",
         "dts_train_glm_unc", "dts_test_glm_unc", "dts_train_glm_conf", "dts_test_glm_conf",
@@ -330,6 +333,19 @@ def test_unified_11task_trainer_smoke_and_checkpoint_roundtrip(tmp_path):
     assert "stop_post_inh_acc" in report["final_eval"]["ds000030_stopsignal_test"]
     assert "est_noiseless_ceiling_top10_tr" in report["final_eval"]["seeg_speech_val"]
     assert "active_total" in report["param_counts"]
+
+    for task, contrasts in {
+        "ds000030_stopsignal_test": ("stop_go", "unsucc_succ", "go_base"),
+        "ds004302_test": ("sent_rev", "rev_wn", "sent_word", "sent_wn", "word_wn", "word_rev"),
+        "ds000030_bart_test": ("risk_param", "explode_accept", "cashout_accept"),
+    }.items():
+        for contrast in contrasts:
+            assert f"train_glm_{contrast}_cos" in report["final_eval"][task]
+            assert f"test_glm_{contrast}_cos" in report["final_eval"][task]
+    speech_scores = report["final_eval"]["seeg_speech_val"]
+    assert speech_scores["val_r_nonaud_unseen"] == speech_scores["val_r_covered_minus_top10_unseen"]
+    assert "non_auditory_anat" in speech_scores["scores_unseen"]
+    assert "r2_pooled" in speech_scores["scores_unseen"]["covered"]
 
 
 def test_adversarial_shortcut_regressions():
@@ -413,3 +429,90 @@ def test_adversarial_shortcut_regressions():
     zero_ev = eq & (onp.abs(onp.asarray(mc) + onp.asarray(cc)) < 1e-5)
     hi_ev = eq & (onp.abs(onp.asarray(mc) + onp.asarray(cc)) >= 6.0)
     assert float(onp.asarray(unc_z)[zero_ev].mean()) > float(onp.asarray(unc_z)[hi_ev].mean()) + 1.0
+
+
+@pytest.mark.parametrize("global_brain_off", [True, False])
+def test_heldout_neural_targets_cannot_change_parameter_updates(global_brain_off, tmp_path):
+    """All canonical fMRI/EEG + P2 targets are adversarially replaced, not stimuli."""
+    from vbjax.app.multitask.trainer import init_unified_params
+
+    # P2's word-shuffle sampler requires at least one 20-bin word chunk.
+    anatomy, targets, seeg = _make_synthetic_bundle(n_regions=8, epoch_steps=20, n_audio_feats=16)
+    seeg = {k: v for k, v in seeg.items() if k.startswith("speech_")}
+    rng = onp.random.default_rng(92)
+    for split in ("train", "test"):
+        for contrast in ("sent_gt_rev", "sent_gt_word", "word_gt_rev", "rev_gt_wn", "sent_gt_wn", "word_gt_wn"):
+            targets[f"d4302_hc_{split}_{contrast}"] = rng.normal(size=8).astype(onp.float32)
+        targets[f"d4302_hc_{split}_fc"] = rng.normal(size=(8, 8)).astype(onp.float32)
+    cfg = MultiTaskTrainerConfig(
+        d_model=12, n_heads=2, d_k=2, n_steps=1, warmup_steps=1,
+        batch_openneuro=2, batch_seeg=1, batch_4302=1, avh_epoch_steps=20,
+        seeg_warmup_steps=2, include_seeg_music=False, use_tribe_features=False,
+        w_seeg_speech=0, w_seeg_music=0, w_4302=1, balanced_grad=False,
+        supervise_openneuro_brain=not global_brain_off,
+        holdout_neural_tasks=() if global_brain_off else ("ds000116", "ds000148", "ds003500", "ds004302"),
+        weight_decay=0, matmul_precision="float32",
+    )
+    changed_targets = {
+        k: (v if k == "d116_eeg_xyz" else rng.normal(size=v.shape).astype(onp.float32))
+        for k, v in targets.items()
+    }
+    p1, static, report1 = train_multitask(cfg, anatomy, targets, seeg, verbose=False)
+    p2, _, report2 = train_multitask(cfg, anatomy, changed_targets, seeg, verbose=False)
+    for a, b in zip(jax.tree_util.tree_leaves(p1), jax.tree_util.tree_leaves(p2), strict=True):
+        onp.testing.assert_array_equal(a, b)
+    initial, _, _, _ = init_unified_params(cfg, jax.random.PRNGKey(cfg.seed), anatomy["c_anat"],
+                                         anatomy["lengths"], anatomy["h_lvl"], n_audio_feats=16)
+    assert any(not onp.array_equal(a, b) for a, b in zip(jax.tree_util.tree_leaves(initial), jax.tree_util.tree_leaves(p1), strict=True))
+    # Neural-only P2 is not optimized, but its held-out metrics remain visible.
+    assert "ds004302_test" in report1["final_eval"]
+    assert report1["final_eval"]["ds004302_test"] != report2["final_eval"]["ds004302_test"]
+    assert "l4302" not in report1["loss_trace"][0]
+    for loss in ("l116", "l148", "l3500"):
+        assert report1["loss_trace"][0][loss] > 0
+    path = str(tmp_path / "holdout.npz")
+    save_multitask_checkpoint(path, p1, cfg, static=static)
+    _, loaded_cfg, _, _ = load_multitask_checkpoint(path)
+    assert loaded_cfg == cfg
+
+
+def test_count_trainable_params_uses_effective_zero_sc_and_frozen_harmonics():
+    from vbjax.app.multitask.trainer import count_trainable_params, init_unified_params
+
+    anatomy, _, _ = _make_synthetic_bundle(n_regions=8)
+    base_cfg = MultiTaskTrainerConfig(d_model=12, n_heads=2, d_k=2, region_rank=2, region_basis_mode="harmonic")
+    counts = {}
+    params_by_mode = {}
+    for mode in ("real", "zero"):
+        params, static, _, _ = init_unified_params(base_cfg._replace(connectome_mode=mode),
+                                                 jax.random.PRNGKey(1), anatomy["c_anat"],
+                                                 anatomy["lengths"], anatomy["h_lvl"])
+        counts[mode] = count_trainable_params(params, freeze_region_embed=True, c_anat=static.C_anat)
+        params_by_mode[mode] = params
+    assert counts["real"]["total"] == counts["zero"]["total"]
+    n_edges = int(onp.count_nonzero(anatomy["c_anat"]))
+    n_deltas = sum(int(x.size) for k, x in params_by_mode["zero"].lowrank._asdict().items() if k != "region_embed")
+    assert counts["real"]["active_total"] - counts["zero"]["active_total"] == n_edges + n_deltas
+    # A learnable zero-initialized embedding can activate its deltas; don't mark them dead.
+    learnable = count_trainable_params(params_by_mode["zero"], c_anat=jnp.zeros((8, 8)))
+    assert learnable["active_total"] == learnable["total"] - 64
+
+
+
+def test_per_task_neural_supervision_only_disables_selected_tasks():
+    from vbjax.app.multitask.trainer import OPENNEURO_TASK_IDS, _train_neural
+
+    cfg = MultiTaskTrainerConfig(holdout_neural_tasks=("ds004302", "ds000116"))
+    for task in OPENNEURO_TASK_IDS:
+        assert _train_neural(cfg, task) == (task not in cfg.holdout_neural_tasks)
+        assert not _train_neural(cfg._replace(supervise_openneuro_brain=False), task)
+    with pytest.raises(ValueError, match="Unknown holdout_neural_tasks"):
+        train_multitask(cfg._replace(holdout_neural_tasks=("misspelled",)), {}, {}, {}, verbose=False)
+
+
+def test_seeg_dynamical_summary_empty_coverage_is_finite():
+    from vbjax.app.multitask.trainer import _compute_dynamical_summary
+
+    assert _compute_dynamical_summary(onp.zeros((4, 2, 3)), onp.zeros(3, bool)) == {
+        "tau_1e_s": 0.0, "diff_norm_std": 0.0,
+    }

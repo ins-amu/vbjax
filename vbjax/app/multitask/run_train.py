@@ -10,6 +10,7 @@ import jax
 import numpy as onp
 
 from vbjax.app.multitask.trainer import (
+    OPENNEURO_TASK_IDS,
     MultiTaskTrainerConfig,
     load_schaefer100_anatomy,
     save_multitask_checkpoint,
@@ -58,6 +59,8 @@ def main():
     ap.add_argument("--connectome-mode", default="real", choices=["real", "zero", "shuffled"])
     ap.add_argument("--precision-mode", default="dual", choices=["dual", "none"])
     ap.add_argument("--behavior-only-openneuro", action="store_true")
+    ap.add_argument("--holdout-neural-tasks", nargs="*", choices=OPENNEURO_TASK_IDS, default=(),
+                    help="Disable only neural supervision for these tasks; keep behavior training and evaluation.")
     ap.add_argument("--no-tribe", action="store_true")
     ap.add_argument("--no-balanced-grad", action="store_true")
     ap.add_argument("--precision", default="tensorfloat32")
@@ -105,6 +108,7 @@ def main():
         connectome_mode=args.connectome_mode,
         precision_mode=args.precision_mode,
         supervise_openneuro_brain=not args.behavior_only_openneuro,
+        holdout_neural_tasks=tuple(args.holdout_neural_tasks),
         use_tribe_features=not args.no_tribe,
         include_seeg_music=args.w_seeg_music > 0.0,
         balanced_grad=not args.no_balanced_grad,

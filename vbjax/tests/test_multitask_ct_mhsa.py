@@ -638,3 +638,17 @@ def test_nested_checkpoint_and_microbatch_grad_equivalence():
             target_chunks,
             microbatch_size=4,
         )
+
+
+def test_slice_carry_bank_slices_batch_step_and_preserves_scalar_step():
+    from vbjax.multitask_ct_mhsa import slice_carry_bank
+
+    hp = MultiTaskCTMHSAHyperparameters(n_regions=3, d_model=4, n_heads=2, d_k=2)
+    carry = make_zero_state(5, hp, max_lag=3)._replace(step=jnp.arange(5) * 11)
+    sliced = jax.jit(lambda bank: slice_carry_bank(bank, 2, 2))(carry)
+    assert sliced.M.shape[0] == 2
+    assert sliced.history.shape[1] == 2
+    onp.testing.assert_array_equal(sliced.step, [22, 33])
+    scalar = slice_carry_bank(carry._replace(step=jnp.int32(17)), 2, 2)
+    assert scalar.step.ndim == 0
+    assert int(scalar.step) == 17

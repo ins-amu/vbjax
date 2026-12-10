@@ -481,7 +481,8 @@ def slice_carry_bank(carry_bank: MultiTaskState, start: int, count: int) -> Mult
         history=jax.lax.dynamic_slice_in_dim(carry_bank.history, start, count, axis=1),
         y_prev=jax.lax.dynamic_slice_in_dim(carry_bank.y_prev, start, count, axis=0),
         x_bar=jax.lax.dynamic_slice_in_dim(carry_bank.x_bar, start, count, axis=0),
-        step=carry_bank.step,
+        step=(jax.lax.dynamic_slice_in_dim(carry_bank.step, start, count, axis=0)
+              if carry_bank.step.ndim else carry_bank.step),
     )
 
 
