@@ -31,7 +31,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as onp
 from scipy.fft import next_fast_len
-from scipy.signal import butter, hilbert, resample_poly, sosfilt
+from scipy.signal import butter, hilbert, sosfilt
 
 DEFAULT_SCHAEFER_NPZ = os.path.join(
     os.path.dirname(__file__), "..", "visual_search", "schaefer100_hcp.npz"
@@ -195,27 +195,45 @@ def _extract_subject_hga_40hz_causal(
 ) -> onp.ndarray:
     """Compute strictly CAUSAL 70-150 Hz High-Gamma Activity envelope downsampled to 40 Hz.
 
+    Uses causal initial-sample centering (`x - x[:, :1]`), causal 4th-order Butterworth
+    `sosfilt` bandpass/low-pass filtering, and strictly causal decimation (for 500 Hz,
+    causal 2x zero-order hold to 1000 Hz followed by `::25`; for general `sfreq`, floor
+    index sampling) with zero future lookahead.
+
     Returns unstandardized `(n_steps_40hz, n_ch)` float32 log-HGA envelope (z-scored later
     strictly on the trimmed 80% training segment to eliminate edge & temporal leakage).
     """
     x = onp.asarray(raw_500hz, dtype=onp.float32)
-    x = x - onp.mean(x, axis=1, keepdims=True)
-    nyq = 0.5 * sfreq
+    n_ch, n_samp = x.shape
+    if n_samp == 0:
+        return onp.zeros((0, n_ch), dtype=onp.float32)
+    # Strictly causal initial-sample centering (never subtract future mean)
+    x = x - x[:, :1]
+
+    use_zoh_500 = abs(sfreq - 500.0) < 1e-3
+    sfreq_filt = 1000.0 if use_zoh_500 else float(sfreq)
+    nyq = 0.5 * sfreq_filt
     sos_bp = butter(4, [70.0 / nyq, 150.0 / nyq], btype="bandpass", output="sos")
     sos_lp = butter(4, 10.0 / nyq, btype="lowpass", output="sos")
 
-    n_ch, n_samp = x.shape
-    up, down = 2, 25  # 500 Hz -> 40 Hz
-    n_out = int(onp.ceil(n_samp * up / down))
+    n_out = int(onp.ceil(n_samp * 2 / 25)) if use_zoh_500 else int(onp.ceil(n_samp * 40.0 / sfreq))
     out = onp.zeros((n_out, n_ch), dtype=onp.float32)
+    if not use_zoh_500:
+        idx = onp.clip(
+            onp.floor(onp.arange(n_out) * (sfreq / 40.0)).astype(onp.int64),
+            0,
+            n_samp - 1,
+        )
+
     chunk = 32
     for c0 in range(0, n_ch, chunk):
         c1 = min(c0 + chunk, n_ch)
+        x_in = onp.repeat(x[c0:c1], 2, axis=1) if use_zoh_500 else x[c0:c1]
         # Strictly causal bandpass -> rectified amplitude -> strictly causal 10 Hz low-pass
-        bp = sosfilt(sos_bp, x[c0:c1], axis=1)
+        bp = sosfilt(sos_bp, x_in, axis=1)
         env = onp.maximum(sosfilt(sos_lp, onp.abs(bp), axis=1), 1e-6)
         log_env = onp.log(env)
-        ds = resample_poly(log_env, up, down, axis=1)
+        ds = log_env[:, ::25] if use_zoh_500 else log_env[:, idx]
         m = min(ds.shape[1], n_out)
         out[:m, c0:c1] = ds[:, :m].T.astype(onp.float32)
     return out
