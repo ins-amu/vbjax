@@ -1,5 +1,8 @@
 # Unified 11-Task CT-MHSA (`harm10`) Integration & Post-Adversarial Audit
 
+> [!NOTE]
+> **Superseded by Follow-Up Validation Report (2026-12-11):** All code/data-contract fixes, clean `v3` targets, zero-GPU sEEG diagnostics, differentiable HRF-BOLD transfer tests (`FAIL_DROP_TASK_SPECIFIC_FC`), and decoupled multi-seed sEEG/Orion static-clamp ablations (`489dc81..07f5a6b`) are reported in [`261211-stage0-stage2-validation-report.md`](261211-stage0-stage2-validation-report.md). The tables below are preserved verbatim as the historical pre-fix (`4bb9f2b`) audit record.
+
 > [!WARNING]
 > **Post-Adversarial Audit Revision (2026-12-10):** Three independent adversarial reviews (Code/Shortcuts, BOLD/sEEG/Statistics, and Neuroscience/Computational Psychiatry) uncovered critical methodological flaws in the initial unified 11-task run (`4bb9f2b`): clinical cohort leakage in `ds000030` training targets, behavioral shortcuts in 4 tasks, trivial/non-hemodynamic BOLD FC and GLM memorization, misattributed "failure modes", and confounded clinical perturbations. All metrics below are auto-generated directly from [`results/unified_11task_audit.json`](results/unified_11task_audit.json), every debunked claim is explicitly retracted, and the concrete code/data fixes are documented in Section 5. **The `u11_*` checkpoints below must be treated as pre-fix exploratory prototypes and re-trained on the fixed, leak-free tasks before drawing scientific conclusions.**
 
