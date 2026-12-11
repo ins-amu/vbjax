@@ -323,9 +323,17 @@ def multitask_step(
         )
         gate = (1.0 - h_l) * sens_gate + h_l * assoc_gate
         tonic_mod = sens_tonic + assoc_tonic
-    else:
+    elif hp.precision_mode == "static_gain":
+        # Trainable static per-parcel error-port gain (0..2), zero online dependence on M(t) or rel_surp(t).
+        # Offset -1.11904 so default init prec_log_beta=0.5 gives gate = 2 * sigmoid(-0.61904) == 0.7000
+        # and constant tonic_mod = 0.054 (matching Stage 2B's train-calibrated static operating point).
+        gate = (2.0 * jax.nn.sigmoid(jnp.clip(params.prec_log_beta, -3.0, 3.0) - 1.11904))[None, :, None]
+        tonic_mod = jnp.full_like(gate, 0.054)
+    elif hp.precision_mode == "none":
         gate = 1.0
         tonic_mod = 0.0
+    else:
+        raise ValueError(f"Unknown precision_mode={hp.precision_mode!r}")
 
     y_err_mod = gate * y_err
     y_new = soft_rect_tanh(x + y_ret + y_err_mod + tonic_mod + params.b_node[None, :, :])

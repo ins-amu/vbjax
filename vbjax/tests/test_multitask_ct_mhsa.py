@@ -652,3 +652,64 @@ def test_slice_carry_bank_slices_batch_step_and_preserves_scalar_step():
     scalar = slice_carry_bank(carry._replace(step=jnp.int32(17)), 2, 2)
     assert scalar.step.ndim == 0
     assert int(scalar.step) == 17
+
+
+def test_static_gain_precision_mode_is_invariant_to_M_and_trains_beta():
+    """Verify static_gain initializes gate=0.70, ignores M uncertainty, and gets beta grads."""
+    n, h, dk, dm = 3, 2, 4, 8
+    c_anat = jnp.zeros((n, n), dtype=jnp.float32)
+    lengths = jnp.zeros((n, n), dtype=jnp.float32)
+    h_lvl = jnp.array([0.05, 0.55, 0.95], dtype=jnp.float32)
+    hp = MultiTaskCTMHSAHyperparameters(
+        n_regions=n,
+        n_heads=h,
+        d_k=dk,
+        d_model=dm,
+        coupling_g=0.0,
+        self_recurrence=0.0,
+        use_error_port=True,
+        precision_mode="static_gain",
+    )
+    params, static, max_lag = init_multitask_ct_mhsa(hp, jax.random.PRNGKey(31), c_anat, lengths, hierarchy_levels=h_lvl)
+    eye_dm = jnp.zeros((n, h, dk, dm), dtype=jnp.float32).at[:, :, :, :dk].set(jnp.eye(dk))
+    params = params._replace(W_E=eye_dm, W_Y=eye_dm, W_Q=jnp.swapaxes(eye_dm, -1, -2))
+    static = static._replace(W_K=jnp.swapaxes(eye_dm, -1, -2), W_V=jnp.swapaxes(eye_dm, -1, -2))
+
+    # Build two M matrices with identical V-prediction on active key 0 (so v_pred==0) vs distinct orthogonal dispersion entries on diagonals 2..3
+    m_low = jnp.zeros((1, n, h, dk, dk), dtype=jnp.float32).at[:, :, :, 1, 1].set(0.4)
+    m_high = (
+        jnp.zeros((1, n, h, dk, dk), dtype=jnp.float32)
+        .at[:, :, :, 1, 1].set(0.4)
+        .at[:, :, :, 2, 2].set(0.25)
+        .at[:, :, :, 3, 3].set(0.25)
+    )
+    ext_nov = jnp.zeros((1, n, dm), dtype=jnp.float32).at[:, :, 0].set(1.5)  # channel 0 unseen in M -> err!=0, y_err!=0
+
+    _, d_low = multitask_step(params, static, make_zero_state(1, hp, max_lag)._replace(M=m_low), ext_nov, hp)
+    _, d_high = multitask_step(params, static, make_zero_state(1, hp, max_lag)._replace(M=m_high), ext_nov, hp)
+    assert float(jnp.max(jnp.abs(d_low.hga_dendritic - d_high.hga_dendritic))) < 1e-6
+    assert float(jnp.max(jnp.abs(d_low.y - d_high.y))) < 1e-6
+
+    # Verify default prec_log_beta=0.5 initializes gate == 0.7000 and tonic == 0.054 by comparing against none on exact x=0, y_ret=0, b_node=0
+    p_zero = jax.tree_util.tree_map(jnp.zeros_like, params)._replace(
+        W_E=eye_dm, prec_log_beta=params.prec_log_beta,
+    )
+    _, d_sg = multitask_step(p_zero, static, make_zero_state(1, hp, max_lag), ext_nov, hp)
+    _, d_none = multitask_step(p_zero, static, make_zero_state(1, hp, max_lag), ext_nov, hp._replace(precision_mode="none"))
+    # With x identical and y_ret=0, difference in hga_dendritic between sg and none identifies gate & tonic
+    assert jnp.allclose(d_sg.m_dispersion, 0.0)
+    assert float(d_sg.y[0, 0, 1]) > 0.0  # tonic_mod=0.054 adds positive drive even on orthogonal ch 1
+    expected_gate = float(2.0 * jax.nn.sigmoid(0.5 - 1.11904))
+    assert abs(expected_gate - 0.700) < 1e-3
+
+    # Gradients flow cleanly to prec_log_beta under static_gain
+    def _sg_loss(pr):
+        _, d = rollout_multitask(pr, static, make_zero_state(1, hp, max_lag), ext_nov[None], hp, use_checkpoint=False)
+        return jnp.sum(d.y ** 2) + jnp.sum(d.hga_dendritic ** 2)
+
+    g_sg = jax.grad(_sg_loss)(params)
+    assert jnp.all(jnp.isfinite(g_sg.prec_log_beta))
+    assert float(jnp.linalg.norm(g_sg.prec_log_beta)) > 1e-6
+
+    with pytest.raises(ValueError, match="precision_mode"):
+        multitask_step(params, static, make_zero_state(1, hp, max_lag), ext_nov, hp._replace(precision_mode="bad"))

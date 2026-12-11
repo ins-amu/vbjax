@@ -129,6 +129,7 @@ class MultiTaskTrainerConfig(NamedTuple):
     supervise_d3500_conj_feat: bool = False # default False (Step 2 proved sh50_r = -0.1933)
     seeg_readout_mode: str = "scalar"       # "scalar" | "linear_y"
     p300_window_mode: str = "legacy_early"  # "legacy_early" | "late_300_500ms"
+    seeg_a1_lags: int = 0                   # causal FIR lag taps on A1 audio input (0 -> instant only)
 
 
 OPENNEURO_TASK_IDS = (
@@ -151,6 +152,12 @@ def _validate_trainer_config(cfg: MultiTaskTrainerConfig) -> None:
         raise ValueError(
             f"Unknown p300_window_mode={cfg.p300_window_mode!r}; expected 'legacy_early' or 'late_300_500ms'"
         )
+    if cfg.precision_mode not in ("dual", "none", "static_gain"):
+        raise ValueError(
+            f"Unknown precision_mode={cfg.precision_mode!r}; expected 'dual', 'none', or 'static_gain'"
+        )
+    if int(cfg.seeg_a1_lags) < 0:
+        raise ValueError(f"seeg_a1_lags must be >= 0, got {cfg.seeg_a1_lags}")
 
 
 def _train_neural(cfg: MultiTaskTrainerConfig, task: str) -> bool:
@@ -525,9 +532,10 @@ def init_unified_params(
         k_aud_in = k_aud
         w_seeg_y = None
 
+    n_in_aud = int(n_audio_feats) * (int(cfg.seeg_a1_lags) + 1)
     seeg_p = SeegMonitorParams(
-        W_audio_in=jax.random.normal(k_aud_in, (n_audio_feats, cfg.d_model))
-        * float(0.6 / onp.sqrt(n_audio_feats)),
+        W_audio_in=jax.random.normal(k_aud_in, (n_in_aud, cfg.d_model))
+        * float(0.6 / onp.sqrt(n_in_aud)),
         seeg_scale=jnp.ones((n_regions,), dtype=jnp.float32) * 3.0,
         seeg_bias=jnp.zeros((n_regions,), dtype=jnp.float32),
         seeg_y_mix=jnp.array(0.25, dtype=jnp.float32),
@@ -573,7 +581,7 @@ def count_trainable_params(
         dead += int(params.core.conn_log_mult.size)
     elif c_anat is not None:
         dead += int(onp.sum(onp.asarray(c_anat) == 0.0))
-    if precision_mode != "dual":
+    if precision_mode not in ("dual", "static_gain"):
         dead += int(params.core.prec_log_beta.size)
     elif tie_prec_beta and params.core.prec_log_beta.shape[0] > 1:
         dead += int(params.core.prec_log_beta.size - 1)
@@ -805,7 +813,20 @@ def _build_audio_ext_seq(
     cond_rule: jax.Array,
 ) -> jax.Array:
     stim_tbf = jnp.swapaxes(stim_btf, 0, 1)  # (T, B, F)
-    aud_drive = jnp.einsum("tbf,fd->tbd", stim_tbf, seeg_p.W_audio_in)
+    T, B, F = stim_tbf.shape
+    w_in_dim = int(seeg_p.W_audio_in.shape[0])
+    if w_in_dim % F != 0:
+        raise ValueError(f"W_audio_in input dim {w_in_dim} not divisible by stim feature dim {F}")
+    n_taps = w_in_dim // F
+    if n_taps > 1:
+        taps = [stim_tbf] + [
+            jnp.concatenate([jnp.zeros((k, B, F), dtype=stim_tbf.dtype), stim_tbf[:-k]], axis=0)
+            for k in range(1, n_taps)
+        ]
+        stim_in = jnp.concatenate(taps, axis=-1)
+    else:
+        stim_in = stim_tbf
+    aud_drive = jnp.einsum("tbf,fd->tbd", stim_in, seeg_p.W_audio_in)
     T, B, dm = aud_drive.shape
     ext = jnp.zeros((T, B, n_regions, dm), dtype=jnp.float32)
     ext = ext.at[:, :, a1_idx, :].add(aud_drive[:, :, None, :])
@@ -2216,6 +2237,7 @@ def load_multitask_checkpoint(
     cfg_data.setdefault("supervise_d3500_conj_feat", False)
     cfg_data.setdefault("seeg_readout_mode", "scalar")
     cfg_data.setdefault("p300_window_mode", "legacy_early")
+    cfg_data.setdefault("seeg_a1_lags", 0)
     cfg = MultiTaskTrainerConfig(**cfg_data)
     rep = json.loads(str(d["meta__report_json"])) if "meta__report_json" in d.files else {}
     static_saved = {

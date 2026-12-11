@@ -785,4 +785,64 @@ def test_seeg_readout_mode_linear_y_and_legacy_checkpoint_compat(tmp_path):
     assert cfg_leg.supervise_d3500_conj_feat is False
     assert cfg_leg.seeg_readout_mode == "scalar"
     assert cfg_leg.p300_window_mode == "legacy_early"
+    assert cfg_leg.seeg_a1_lags == 0
+
+    # Verify loading an actual Stage 1B / Stage 2A checkpoint works if present locally
+    import os
+    s2a_ckpt = "/home/marmaduke@lnn.timone.univ-mrs.fr/.gemini/antigravity-cli/brain/af445f74-336c-4a97-a3e4-efd5f560c5e9/scratch/stage2a_runs/seeg_fast16_linear_y_dual_s42_ckpt.npz"
+    if os.path.exists(s2a_ckpt):
+        _, s2a_cfg, _, _ = load_multitask_checkpoint(s2a_ckpt)
+        assert s2a_cfg.seeg_a1_lags == 0
+
+
+def test_static_gain_param_parity_and_causal_a1_stem(tmp_path):
+    """Verify static_gain matches dual active_total and seeg_a1_lags=6 is strictly causal + roundtrips."""
+    from vbjax.app.multitask.trainer import _build_audio_ext_seq, count_trainable_params, init_unified_params
+
+    n_r, dm, F = 8, 12, 16
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=n_r, epoch_steps=20, n_audio_feats=F)
+    cfg_dual = MultiTaskTrainerConfig(
+        d_model=dm, n_heads=2, d_k=4, n_steps=2, warmup_steps=1,
+        batch_openneuro=2, batch_seeg=2, seeg_checkpoint_block=10,
+        seeg_warmup_steps=4, use_tribe_features=False, include_seeg_music=True,
+        w_116=0.0, w_148=0.0, w_3500=0.0, w_seeg_speech=1.0, w_seeg_music=1.0,
+        precision_mode="dual", seeg_readout_mode="linear_y", eval_every=1, matmul_precision="float32",
+    )
+    cfg_sg = cfg_dual._replace(precision_mode="static_gain")
+
+    for tie_beta in (False, True):
+        c_d = cfg_dual._replace(tie_prec_beta=tie_beta)
+        c_s = cfg_sg._replace(tie_prec_beta=tie_beta)
+        pd, sd, _, _ = init_unified_params(c_d, jax.random.PRNGKey(c_d.seed), anatomy["c_anat"], anatomy["lengths"], anatomy["h_lvl"], n_audio_feats=F)
+        ps, ss, _, _ = init_unified_params(c_s, jax.random.PRNGKey(c_s.seed), anatomy["c_anat"], anatomy["lengths"], anatomy["h_lvl"], n_audio_feats=F)
+        cd = count_trainable_params(pd, c_anat=sd.C_anat, precision_mode=c_d.precision_mode, tie_prec_beta=tie_beta, seeg_readout_mode="linear_y")
+        cs = count_trainable_params(ps, c_anat=ss.C_anat, precision_mode=c_s.precision_mode, tie_prec_beta=tie_beta, seeg_readout_mode="linear_y")
+        assert cd["active_total"] == cs["active_total"]
+
+    # Causal A1 lag-stem test (seeg_a1_lags = 6 -> 7 taps)
+    cfg_stem = cfg_sg._replace(seeg_a1_lags=6)
+    p_st, st_st, rep_st = train_multitask(cfg_stem, anatomy, openneuro, seeg, verbose=False)
+    assert p_st.seeg.W_audio_in.shape == (F * 7, dm)
+    for leaf in jax.tree_util.tree_leaves(p_st):
+        assert jnp.all(jnp.isfinite(leaf))
+
+    stim_a = jnp.asarray(seeg["speech_stim_val"])
+    t0 = 10
+    rng = onp.random.default_rng(88)
+    stim_b_np = onp.array(stim_a, copy=True)
+    stim_b_np[:, t0:, :] += rng.normal(0.0, 2.0, size=stim_b_np[:, t0:, :].shape).astype(onp.float32)
+    stim_b = jnp.asarray(stim_b_np)
+    a1_i = jnp.asarray([0, 1], dtype=jnp.int32)
+    pfc_i = jnp.asarray([2, 3], dtype=jnp.int32)
+    rule = jnp.zeros((dm,), dtype=jnp.float32).at[-1].set(1.0)
+    ext_a = _build_audio_ext_seq(p_st.seeg, stim_a, n_r, a1_i, pfc_i, rule)
+    ext_b = _build_audio_ext_seq(p_st.seeg, stim_b, n_r, a1_i, pfc_i, rule)
+    assert float(jnp.max(jnp.abs(ext_a[:t0] - ext_b[:t0]))) == 0.0
+    assert float(jnp.max(jnp.abs(ext_a[t0:] - ext_b[t0:]))) > 1e-2
+
+    ck = str(tmp_path / "mt_sg_stem6_ckpt.npz")
+    save_multitask_checkpoint(ck, p_st, cfg_stem, rep_st, static=st_st)
+    p_l, cfg_l, _, _ = load_multitask_checkpoint(ck)
+    assert cfg_l == cfg_stem
+    onp.testing.assert_array_equal(onp.asarray(p_st.seeg.W_audio_in), onp.asarray(p_l.seeg.W_audio_in))
 
