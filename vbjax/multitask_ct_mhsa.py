@@ -47,6 +47,15 @@ class MultiTaskCTMHSAHyperparameters(NamedTuple):
     use_error_port: bool = True
     precision_mode: str = "dual"
     shared_kv_basis: bool = True
+    nr_eps_lin: float = 0.0
+    b_node_init: float = -0.35
+    thal_rank: int = 0
+    thal_scale: float = 0.35
+    use_conj_coincidence: bool = False
+    trainable_kv: bool = False
+    temporal_basis_k: int = 0
+    use_subspace_routing: bool = False
+    sustained_kv_mix: float = 0.0
 
 
 class MultiTaskParams(NamedTuple):
@@ -63,6 +72,21 @@ class MultiTaskParams(NamedTuple):
     prec_log_beta: jax.Array
     readout_scale: jax.Array
     readout_bias: jax.Array
+    W_K: Optional[jax.Array] = None
+    W_V: Optional[jax.Array] = None
+    U_thal_send: Optional[jax.Array] = None
+    U_thal_recv: Optional[jax.Array] = None
+    W_thal_drv: Optional[jax.Array] = None
+    W_thal_tgt: Optional[jax.Array] = None
+    W_thal_gate: Optional[jax.Array] = None
+    b_thal_gate: Optional[jax.Array] = None
+    W_strf: Optional[jax.Array] = None
+    W_sub_send_a: Optional[jax.Array] = None
+    W_sub_send_b: Optional[jax.Array] = None
+    W_sub_recv_a: Optional[jax.Array] = None
+    W_sub_recv_b: Optional[jax.Array] = None
+    W_sub_in_a: Optional[jax.Array] = None
+    W_sub_in_b: Optional[jax.Array] = None
 
 
 class MultiTaskStatic(NamedTuple):
@@ -73,6 +97,8 @@ class MultiTaskStatic(NamedTuple):
     gamma_nh: jax.Array
     eta_h: jax.Array
     h_lvl: jax.Array
+    thal_basis: Optional[jax.Array] = None
+    strf_alphas: Optional[jax.Array] = None
 
 
 class MultiTaskState(NamedTuple):
@@ -81,6 +107,7 @@ class MultiTaskState(NamedTuple):
     y_prev: jax.Array     # (B, N, d_model), y_{t-1}
     x_bar: jax.Array      # (B, N, d_model)
     step: jax.Array       # int32 scalar/array
+    e_trace: Optional[jax.Array] = None  # (B, N, K_t, d_model) when temporal_basis_k > 0
 
 
 class StepDiagnostics(NamedTuple):
@@ -104,13 +131,17 @@ def normalize_connectome(weights: jax.Array, log_transform: bool = True) -> jax.
 
 
 def naka_rushton_n2(
-    x: jax.Array, sigma: float, gain: float = 1.0, eps: float = 1e-5
+    x: jax.Array, sigma: float, gain: float = 1.0, eps: float = 1e-5, eps_lin: float = 0.0
 ) -> jax.Array:
-    """Exponent-2 Carandini-Heeger normalization with exact zero value & Jacobian at x=0."""
+    """Exponent-2 Carandini-Heeger normalization with exact zero fixed point at x=0 and optional linear floor."""
     r2 = jnp.mean(x * x, axis=-1, keepdims=True)
     nr_gain = gain * (r2 / (r2 + sigma * sigma))
     denom = jnp.sqrt(r2 + eps * eps)
-    return nr_gain * (x / denom)
+    out = nr_gain * (x / denom)
+    if eps_lin > 0.0:
+        sig = jnp.maximum(jnp.asarray(sigma, dtype=x.dtype), jnp.asarray(1e-3, dtype=x.dtype))
+        out = out + (gain * eps_lin) * sig * jnp.tanh(x / sig)
+    return out
 
 
 def lateral_inhibit_normalize(
@@ -151,10 +182,11 @@ def init_multitask_ct_mhsa(
     c_anat: jax.Array,
     lengths_mm: jax.Array,
     hierarchy_levels: Optional[jax.Array] = None,
+    thal_basis: Optional[jax.Array] = None,
 ) -> Tuple[MultiTaskParams, MultiTaskStatic, int]:
     """Initialize trainable parameters, frozen cortical priors, and delay buffer size."""
     n, h, dk, dm = hp.n_regions, hp.n_heads, hp.d_k, hp.d_model
-    keys = jax.random.split(key, 8)
+    keys = jax.random.split(key, 16)
     s_qk = float(onp.sqrt(2.0 / (dm + dk)))
     s_out = float(onp.sqrt(2.0 / (h * dk + dm)))
 
@@ -181,7 +213,7 @@ def init_multitask_ct_mhsa(
     W_loc = jnp.broadcast_to(jnp.eye(dm, dtype=jnp.float32), (n, dm, dm)) + (
         jax.random.normal(keys[7], (n, dm, dm)) * (0.35 / onp.sqrt(dm))
     )
-    b_node = jnp.full((n, dm), -0.35, dtype=jnp.float32)
+    b_node = jnp.full((n, dm), hp.b_node_init, dtype=jnp.float32)
 
     if hierarchy_levels is None:
         h_lvl = jnp.linspace(0.0, 1.0, n, dtype=jnp.float32)
@@ -206,6 +238,46 @@ def init_multitask_ct_mhsa(
     tau_nh = base_taus * (1.0 + hp.hierarchy_scale * h_lvl[:, None])
     gamma_nh = jnp.clip(hp.dt_ms / tau_nh, 1e-3, 0.55)
 
+    W_K_p = jnp.array(W_K, copy=True) if hp.trainable_kv else None
+    W_V_p = jnp.array(W_V, copy=True) if hp.trainable_kv else None
+
+    thal_basis_st: Optional[jax.Array] = None
+    U_thal_send = U_thal_recv = W_thal_drv = W_thal_tgt = W_thal_gate = b_thal_gate = None
+    if hp.thal_rank > 0:
+        r_t = int(hp.thal_rank)
+        thal_basis_st = (
+            jnp.eye(n, dtype=jnp.float32)
+            if thal_basis is None
+            else jnp.asarray(thal_basis, dtype=jnp.float32)
+        )
+        b_t = int(thal_basis_st.shape[1])
+        s_th = float(onp.sqrt(2.0 / (dm + r_t)))
+        U_thal_send = jax.random.normal(keys[8], (b_t, r_t)) * float(1.0 / onp.sqrt(max(b_t, 1)))
+        U_thal_recv = jax.random.normal(keys[9], (b_t, r_t)) * float(0.08 / onp.sqrt(max(b_t, 1)))
+        W_thal_drv = jax.random.normal(keys[10], (dm, r_t)) * s_th
+        W_thal_tgt = jax.random.normal(keys[11], (r_t, dm)) * s_th
+        W_thal_gate = jax.random.normal(keys[12], (dm, r_t)) * s_th
+        b_thal_gate = jnp.zeros((r_t,), dtype=jnp.float32)
+
+    strf_alphas_st: Optional[jax.Array] = None
+    W_strf = None
+    if hp.temporal_basis_k > 0:
+        kt = int(hp.temporal_basis_k)
+        strf_taus = onp.geomspace(50.0, 400.0, kt).astype(onp.float32)
+        strf_alphas_st = jnp.asarray(onp.clip(hp.dt_ms / strf_taus, 1e-3, 1.0), dtype=jnp.float32)
+        W_strf = jnp.zeros((n, h, kt + 1, dm), dtype=jnp.float32).at[:, :, 0, :].set(1.0)
+
+    W_sub_send_a = W_sub_send_b = W_sub_recv_a = W_sub_recv_b = W_sub_in_a = W_sub_in_b = None
+    if hp.use_subspace_routing:
+        s_sub = float(0.15 / onp.sqrt(dm))
+        k_s, k_r, k_i = jax.random.split(keys[13], 3)
+        W_sub_send_a = jax.random.normal(k_s, (n, dm, dk)) * s_sub
+        W_sub_send_b = jnp.zeros((n, dk, dm), dtype=jnp.float32)
+        W_sub_recv_a = jax.random.normal(k_r, (n, dm, dk)) * s_sub
+        W_sub_recv_b = jnp.zeros((n, dk, dm), dtype=jnp.float32)
+        W_sub_in_a = jax.random.normal(k_i, (n, dm, dk)) * s_sub
+        W_sub_in_b = jnp.zeros((n, dk, dm), dtype=jnp.float32)
+
     params = MultiTaskParams(
         W_Q=W_Q,
         W_Y=W_Y,
@@ -220,6 +292,21 @@ def init_multitask_ct_mhsa(
         prec_log_beta=jnp.full((n,), 0.5, dtype=jnp.float32),
         readout_scale=jnp.array(8.0, dtype=jnp.float32),
         readout_bias=jnp.array(-2.5, dtype=jnp.float32),
+        W_K=W_K_p,
+        W_V=W_V_p,
+        U_thal_send=U_thal_send,
+        U_thal_recv=U_thal_recv,
+        W_thal_drv=W_thal_drv,
+        W_thal_tgt=W_thal_tgt,
+        W_thal_gate=W_thal_gate,
+        b_thal_gate=b_thal_gate,
+        W_strf=W_strf,
+        W_sub_send_a=W_sub_send_a,
+        W_sub_send_b=W_sub_send_b,
+        W_sub_recv_a=W_sub_recv_a,
+        W_sub_recv_b=W_sub_recv_b,
+        W_sub_in_a=W_sub_in_a,
+        W_sub_in_b=W_sub_in_b,
     )
     static = MultiTaskStatic(
         W_K=W_K,
@@ -229,6 +316,8 @@ def init_multitask_ct_mhsa(
         gamma_nh=gamma_nh,
         eta_h=eta_h,
         h_lvl=h_lvl,
+        thal_basis=thal_basis_st,
+        strf_alphas=strf_alphas_st,
     )
     return params, static, max_lag
 
@@ -238,13 +327,25 @@ def make_zero_state(
 ) -> MultiTaskState:
     """Allocate zero-initialized shift-register state of batch size B."""
     n, h, dk, dm = hp.n_regions, hp.n_heads, hp.d_k, hp.d_model
+    e_trace = (
+        jnp.zeros((batch_size, n, int(hp.temporal_basis_k), dm), dtype=jnp.float32)
+        if hp.temporal_basis_k > 0
+        else None
+    )
     return MultiTaskState(
         M=jnp.zeros((batch_size, n, h, dk, dk), dtype=jnp.float32),
         history=jnp.zeros((max_lag, batch_size, n, dm), dtype=jnp.float32),
         y_prev=jnp.zeros((batch_size, n, dm), dtype=jnp.float32),
         x_bar=jnp.zeros((batch_size, n, dm), dtype=jnp.float32),
         step=jnp.int32(0),
+        e_trace=e_trace,
     )
+
+
+def _subspace_gate(x_rule: jax.Array, Wa: jax.Array, Wb: jax.Array) -> jax.Array:
+    """Zero-initialized rule-conditioned channel gate centered at 1.0."""
+    z = jnp.tanh(jnp.einsum("bnd,ndk->bnk", x_rule, Wa))
+    return 2.0 * jax.nn.sigmoid(jnp.einsum("bnk,nkd->bnd", z, Wb))
 
 
 def multitask_step(
@@ -262,21 +363,57 @@ def multitask_step(
         else state.y_prev[None]
     )
 
+    x_rule = naka_rushton_n2(state.x_bar, sigma=hp.nr_sigma_rule, gain=1.0)
+    use_sub = hp.use_subspace_routing and (params.W_sub_send_a is not None)
+    if use_sub:
+        g_send = _subspace_gate(x_rule, params.W_sub_send_a, params.W_sub_send_b)
+        g_recv = _subspace_gate(x_rule, params.W_sub_recv_a, params.W_sub_recv_b)
+        g_in = _subspace_gate(x_rule, params.W_sub_in_a, params.W_sub_in_b)
+        hist_send = hist_curr * g_send[None, :, :, :]
+        ext_in_eff = g_in * ext_in
+    else:
+        g_recv = None
+        hist_send = hist_curr
+        ext_in_eff = ext_in
+
     C_eff = static.C_anat * jnp.exp(jnp.clip(params.conn_log_mult, -1.5, 1.5))
     net_in = jnp.zeros_like(state.y_prev)
     for lag_val in range(L_max):
         mask_l = jnp.where(static.lags == lag_val, C_eff, 0.0)
-        net_in = net_in + jnp.einsum("ts,bsd->btd", mask_l, hist_curr[lag_val])
+        net_in = net_in + jnp.einsum("ts,bsd->btd", mask_l, hist_send[lag_val])
 
     dend_in = jnp.einsum("ndm,bnm->bnd", params.W_loc, hp.coupling_g * net_in)
-    x = hp.self_recurrence * state.y_prev + dend_in + ext_in
+    if g_recv is not None:
+        dend_in = g_recv * dend_in
+
+    if hp.thal_rank > 0 and params.U_thal_send is not None:
+        basis = (
+            jnp.eye(hp.n_regions, dtype=jnp.float32)
+            if static.thal_basis is None
+            else static.thal_basis
+        )
+        U_send = basis @ params.U_thal_send
+        U_recv = basis @ params.U_thal_recv
+        t_drv = jnp.tanh(jnp.einsum("nr,bnd,dr->br", U_send, state.y_prev, params.W_thal_drv))
+        g_trn = jax.nn.sigmoid(
+            jnp.einsum("nr,bnd,dr->br", U_send, x_rule, params.W_thal_gate)
+            + params.b_thal_gate[None, :]
+        )
+        thal_in = hp.thal_scale * jnp.einsum(
+            "nr,br,rd->bnd", U_recv, g_trn * t_drv, params.W_thal_tgt
+        )
+    else:
+        thal_in = 0.0
+
+    x = hp.self_recurrence * state.y_prev + dend_in + thal_in + ext_in_eff
 
     alpha_base = float(min(max(hp.dt_ms / hp.tau_adapt_ms, 1e-4), 1.0))
     x_ac_raw = jax.nn.relu(x - state.x_bar)
     x_bar_new = (1.0 - alpha_base) * state.x_bar + alpha_base * x
-    x_ac = naka_rushton_n2(x_ac_raw, sigma=hp.nr_sigma_ac, gain=hp.nr_gain_ac)
+    x_ac = naka_rushton_n2(
+        x_ac_raw, sigma=hp.nr_sigma_ac, gain=hp.nr_gain_ac, eps_lin=hp.nr_eps_lin
+    )
 
-    x_rule = naka_rushton_n2(state.x_bar, sigma=hp.nr_sigma_rule, gain=1.0)
     gate_ret = jnp.tanh(
         jnp.einsum("bnd,nhd->bnh", x_rule, params.W_gate_ret) + params.b_gate_ret[None, :, :]
     )[:, :, :, None]
@@ -284,13 +421,40 @@ def multitask_step(
         jnp.einsum("bnd,nhd->bnh", x_rule, params.W_gate_err) + params.b_gate_err[None, :, :]
     )[:, :, :, None]
 
-    q_pre = jnp.einsum("bnd,nhdk->bnhk", x_ac, params.W_Q)
-    k_pre = jnp.einsum("bnd,nhdk->bnhk", x_ac, static.W_K)
+    if hp.temporal_basis_k > 0 and state.e_trace is not None and params.W_strf is not None:
+        alphas = static.strf_alphas[None, None, :, None]
+        e_new: Optional[jax.Array] = (1.0 - alphas) * state.e_trace + alphas * x_ac[:, :, None, :]
+        x_bank = jnp.concatenate([x_ac[:, :, None, :], e_new], axis=2)  # (B, N, K_t + 1, dm)
+        x_kv = jnp.einsum("bnmd,nhmd->bnhd", x_bank, params.W_strf)
+    else:
+        e_new = None
+        x_kv = jnp.broadcast_to(
+            x_ac[:, :, None, :], (x_ac.shape[0], hp.n_regions, hp.n_heads, hp.d_model)
+        )
+
+    if hp.sustained_kv_mix > 0.0:
+        h_slow_mask = (jnp.arange(hp.n_heads) >= (hp.n_heads // 2))[None, None, :, None].astype(jnp.float32)
+        x_kv = x_kv + (hp.sustained_kv_mix * h_slow_mask) * x_rule[:, :, None, :]
+
+    W_K_eff = params.W_K if (hp.trainable_kv and params.W_K is not None) else static.W_K
+    W_V_eff = params.W_V if (hp.trainable_kv and params.W_V is not None) else static.W_V
+    q_pre = jnp.einsum("bnhd,nhdk->bnhk", x_kv, params.W_Q)
+    k_pre = jnp.einsum("bnhd,nhdk->bnhk", x_kv, W_K_eff)
     q = lateral_inhibit_normalize(q_pre, inhib=hp.lateral_inhib)
     k = lateral_inhibit_normalize(k_pre, inhib=hp.lateral_inhib)
-    v = jax.nn.relu(jnp.einsum("bnd,nhdv->bnhv", x_ac, static.W_V))
+    v = jax.nn.relu(jnp.einsum("bnhd,nhdv->bnhv", x_kv, W_V_eff))
 
-    o_ret = gate_ret * jnp.einsum("bnhvk,bnhk->bnhv", state.M, q)
+    m_ret = jnp.einsum("bnhvk,bnhk->bnhv", state.M, q)
+    if hp.use_conj_coincidence:
+        m_norm = jnp.sqrt(jnp.sum(m_ret * m_ret, axis=-1, keepdims=True) + 1e-12)
+        M_norm = jnp.sqrt(jnp.sum(state.M * state.M, axis=(-2, -1)) + 1e-6)[..., None]
+        v_norm_h = jnp.sqrt(jnp.sum(v * v, axis=-1, keepdims=True) + 1e-12)
+        r_m = m_norm / (M_norm + 1e-3)
+        cos_mv = jnp.sum(m_ret * v, axis=-1, keepdims=True) / (m_norm * v_norm_h + 1e-4)
+        coinc = jnp.clip(r_m * cos_mv, 0.0, 1.0)
+        o_ret = gate_ret * m_ret * (coinc * coinc)
+    else:
+        o_ret = gate_ret * m_ret
     v_pred = jnp.einsum("bnhvk,bnhk->bnhv", state.M, k)
     err = jax.nn.relu(v - v_pred)
 
@@ -348,6 +512,7 @@ def multitask_step(
         y_prev=y_new,
         x_bar=x_bar_new,
         step=state.step + 1,
+        e_trace=e_new,
     )
     diag = StepDiagnostics(
         y=y_new,
@@ -430,6 +595,7 @@ def collect_chunk_carries(
         y_prev=snaps.y_prev[:, 0],
         x_bar=snaps.x_bar[:, 0],
         step=snaps.step,
+        e_trace=snaps.e_trace[:, 0] if snaps.e_trace is not None else None,
     )
     return carry_bank, y_chunks.reshape(K * T_c, n, dm)
 
@@ -491,6 +657,8 @@ def slice_carry_bank(carry_bank: MultiTaskState, start: int, count: int) -> Mult
         x_bar=jax.lax.dynamic_slice_in_dim(carry_bank.x_bar, start, count, axis=0),
         step=(jax.lax.dynamic_slice_in_dim(carry_bank.step, start, count, axis=0)
               if carry_bank.step.ndim else carry_bank.step),
+        e_trace=(jax.lax.dynamic_slice_in_dim(carry_bank.e_trace, start, count, axis=0)
+                 if carry_bank.e_trace is not None else None),
     )
 
 

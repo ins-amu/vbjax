@@ -541,6 +541,9 @@ def test_nested_checkpoint_and_microbatch_grad_equivalence():
         for name in params._fields:
             a = getattr(g_ref, name)
             b = getattr(g_cmp, name)
+            if a is None and b is None:
+                continue
+            assert a is not None and b is not None, f"Mismatch None grad for {name}"
             assert jnp.all(jnp.isfinite(b)), f"Non-finite grad for {name}"
             denom = float(jnp.linalg.norm(a)) + 1e-8
             rel = float(jnp.linalg.norm(a - b)) / denom
@@ -713,3 +716,132 @@ def test_static_gain_precision_mode_is_invariant_to_M_and_trains_beta():
 
     with pytest.raises(ValueError, match="precision_mode"):
         multitask_step(params, static, make_zero_state(1, hp, max_lag), ext_nov, hp._replace(precision_mode="bad"))
+
+
+def test_double_quiescence_2hop_trap_and_subthreshold_thalamic_rescue():
+    """Verify exact Naka-Rushton zero Jacobian at x=0, quiet resting equilibrium, and 2-hop rescue."""
+    from vbjax.multitask_ct_mhsa import naka_rushton_n2
+
+    # 1. Zero input fixed point and subthreshold linear Jacobian (0 -> >0.05)
+    x0 = jnp.zeros((8,), dtype=jnp.float32)
+    assert float(jnp.max(jnp.abs(naka_rushton_n2(x0, sigma=0.06, gain=0.70, eps_lin=0.12)))) == 0.0
+    j_zero = jax.jacobian(lambda u: jnp.sum(naka_rushton_n2(u, sigma=0.06, gain=0.70, eps_lin=0.0)))(x0)
+    j_lin = jax.jacobian(lambda u: jnp.sum(naka_rushton_n2(u, sigma=0.06, gain=0.70, eps_lin=0.12)))(x0)
+    assert float(jnp.max(jnp.abs(j_zero))) == 0.0
+    assert float(jnp.min(j_lin)) > 0.05
+
+    # 2. 6-region realistic cortical hierarchy with ZERO direct V1->M1 edge (C[0, 5] == 0)
+    n, dm = 6, 16
+    c_raw = onp.zeros((n, n), dtype=onp.float32)
+    for u, v, w in [(0, 2, 0.25), (1, 3, 0.25), (2, 3, 0.35), (2, 4, 0.35), (3, 4, 0.35), (3, 5, 0.25), (4, 5, 0.25)]:
+        c_raw[u, v] = c_raw[v, u] = w
+    # Scale connectome weights similarly to parcellated Schaefer-100 pairwise entries (~0.05-0.15)
+    c_anat = normalize_connectome(c_raw, log_transform=False) * 0.20
+    lengths = onp.where(c_raw > 0.0, 25.0, 0.0).astype(onp.float32)
+    h_lvl = onp.array([0.05, 0.05, 0.55, 0.55, 0.95, 0.95], dtype=onp.float32)
+    ext_cue = jnp.zeros((16, 2, n, dm), dtype=jnp.float32).at[1:4, :, 0, 1].set(0.4).at[9:12, :, 0, 1].set(0.4)
+    silent_warm = jnp.zeros((80, 2, n, dm), dtype=jnp.float32)
+
+    def _settled_2hop_grads(nr_eps_lin: float, b_init: float, thal_rank: int):
+        hp = MultiTaskCTMHSAHyperparameters(
+            n_regions=n,
+            n_heads=4,
+            d_k=8,
+            d_model=dm,
+            coupling_g=0.85,
+            tau_adapt_ms=150.0,
+            precision_mode="static_gain",
+            nr_eps_lin=nr_eps_lin,
+            b_node_init=b_init,
+            thal_rank=thal_rank,
+        )
+        prm, st, mlag = init_multitask_ct_mhsa(hp, jax.random.PRNGKey(42), c_anat, lengths, hierarchy_levels=h_lvl)
+        st_warm, d_warm = rollout_multitask(prm, st, make_zero_state(2, hp, mlag), silent_warm, hp, use_checkpoint=False)
+        assert float(jnp.max(jnp.abs(d_warm.y[-1] - d_warm.y[-5]))) < 1e-4
+        assert float(jnp.max(jnp.abs(d_warm.y[-1]))) < 0.20
+
+        def _loss(p):
+            _, d = rollout_multitask(p, st, st_warm, ext_cue, hp, use_checkpoint=False)
+            return jnp.mean(d.y[-3:, :, 5, 0] ** 2)
+
+        gr = jax.grad(_loss)(prm)
+        return (
+            float(jnp.linalg.norm(gr.W_Q[5])),
+            float(jnp.linalg.norm(gr.W_Y[5])),
+            float(jnp.linalg.norm(gr.W_thal_tgt)) if gr.W_thal_tgt is not None else 0.0,
+        )
+
+    wq_base, wy_base, _ = _settled_2hop_grads(nr_eps_lin=0.0, b_init=-0.35, thal_rank=0)
+    wq_floor, wy_floor, _ = _settled_2hop_grads(nr_eps_lin=0.12, b_init=-0.35, thal_rank=0)
+    wq_thal, wy_thal, wth_only = _settled_2hop_grads(nr_eps_lin=0.0, b_init=-0.35, thal_rank=8)
+    wq_both, wy_both, wth_both = _settled_2hop_grads(nr_eps_lin=0.12, b_init=-0.35, thal_rank=8)
+
+    assert wq_floor > 50.0 * wq_base, f"Expected nr_eps_lin boost >50x, got {wq_floor} vs {wq_base}"
+    assert wy_floor > 50.0 * wy_base, f"Expected nr_eps_lin W_Y boost >50x, got {wy_floor} vs {wy_base}"
+    assert wq_thal > 50.0 * wq_base, f"Expected thal_rank boost >50x, got {wq_thal} vs {wq_base}"
+    assert wy_thal > 50.0 * wy_base, f"Expected thal_rank W_Y boost >50x, got {wy_thal} vs {wy_base}"
+    assert wq_both > 50.0 * wq_base, f"Expected combined M1 W_Q boost >50x, got {wq_both} vs {wq_base}"
+    assert wy_both > 50.0 * wy_base, f"Expected combined M1 W_Y boost >50x, got {wy_both} vs {wy_base}"
+    assert wth_only > 1e-5 and wth_both > 1e-5
+
+
+def test_trainable_kv_and_temporal_basis_causality_and_chunk_equivalence():
+    """Verify temporal_basis_k + trainable_kv causal zero-leakage, chunk BPTT match, and grads."""
+    n, dm = 4, 8
+    rng = onp.random.default_rng(19)
+    c_raw = rng.uniform(0.1, 1.0, size=(n, n)).astype(onp.float32)
+    onp.fill_diagonal(c_raw, 0.0)
+    c_anat = normalize_connectome(c_raw, log_transform=False)
+    lengths = onp.full((n, n), 120.0, dtype=onp.float32) * (1.0 - onp.eye(n, dtype=onp.float32))
+
+    hp = MultiTaskCTMHSAHyperparameters(
+        n_regions=n,
+        n_heads=2,
+        d_k=4,
+        d_model=dm,
+        dt_ms=25.0,
+        v_c=3.0,
+        precision_mode="static_gain",
+        trainable_kv=True,
+        temporal_basis_k=4,
+        use_conj_coincidence=True,
+        use_subspace_routing=True,
+        sustained_kv_mix=0.20,
+    )
+    prm, st, mlag = init_multitask_ct_mhsa(hp, jax.random.PRNGKey(29), c_anat, lengths)
+    assert mlag >= 2
+    assert prm.W_K is not None and prm.W_V is not None and prm.W_strf is not None
+    assert st.strf_alphas is not None and st.strf_alphas.shape == (4,)
+
+    # Strict causality: perturbing ext after t0=12 must leave t < t0 bitwise unchanged
+    k_chunks, t_chunk = 4, 7
+    ext_a = jax.random.normal(jax.random.PRNGKey(30), (k_chunks * t_chunk, 1, n, dm)) * 0.5
+    t0 = 12
+    ext_b = ext_a.at[t0:].add(2.0)
+    _, d_a = rollout_multitask(prm, st, make_zero_state(1, hp, mlag), ext_a, hp, use_checkpoint=False)
+    _, d_b = rollout_multitask(prm, st, make_zero_state(1, hp, mlag), ext_b, hp, use_checkpoint=False)
+    assert float(jnp.max(jnp.abs(d_a.y[:t0] - d_b.y[:t0]))) == 0.0
+    assert float(jnp.max(jnp.abs(d_a.y[t0:] - d_b.y[t0:]))) > 1e-3
+
+    # Exact serial vs collect_chunk_carries + rollout_parallel_chunks equivalence
+    ext_chunks = ext_a[:, 0].reshape(k_chunks, t_chunk, n, dm)
+    with jax.default_matmul_precision("float32"):
+        carry_bank, y_pass1 = collect_chunk_carries(prm, st, make_zero_state(1, hp, mlag), ext_chunks, hp)
+        assert carry_bank.e_trace is not None and carry_bank.e_trace.shape == (k_chunks, n, 4, dm)
+        _, y_par, _ = rollout_parallel_chunks(prm, st, carry_bank, ext_chunks, hp, use_checkpoint=True)
+        rel_1 = float(jnp.linalg.norm(y_pass1 - d_a.y[:, 0]) / (jnp.linalg.norm(d_a.y[:, 0]) + 1e-8))
+        rel_2 = float(jnp.linalg.norm(y_par - d_a.y[:, 0]) / (jnp.linalg.norm(d_a.y[:, 0]) + 1e-8))
+        assert rel_1 < 1e-5
+        assert rel_2 < 1e-5
+
+        def _chunk_loss(p):
+            _, y_p, hga_p = rollout_parallel_chunks(p, st, carry_bank, ext_chunks, hp, use_checkpoint=True)
+            return jnp.mean(y_p ** 2) + jnp.mean(hga_p ** 2)
+
+        lv, gr = jax.value_and_grad(_chunk_loss)(prm)
+        assert jnp.isfinite(lv)
+        for fname in ("W_Q", "W_K", "W_V", "W_strf", "W_sub_send_b", "W_sub_recv_b", "W_sub_in_b"):
+            g = getattr(gr, fname)
+            assert g is not None and jnp.all(jnp.isfinite(g))
+            assert float(jnp.linalg.norm(g)) > 1e-7, f"Zero gradient for {fname}"
+

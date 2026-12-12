@@ -130,6 +130,17 @@ class MultiTaskTrainerConfig(NamedTuple):
     seeg_readout_mode: str = "scalar"       # "scalar" | "linear_y"
     p300_window_mode: str = "legacy_early"  # "legacy_early" | "late_300_500ms"
     seeg_a1_lags: int = 0                   # causal FIR lag taps on A1 audio input (0 -> instant only)
+    # Stage 4 credit-assignment & representation upgrades (all default-off for 100% backwards compat)
+    nr_eps_lin: float = 0.0                 # subthreshold linear floor in Naka-Rushton x_ac
+    b_node_init: float = -0.35              # resting bias initialization
+    thal_rank: int = 0                      # >0 enables higher-order Thalamic/Pulvinar hub
+    thal_scale: float = 0.35                # pulvinar broadcast scale
+    use_conj_coincidence: bool = False      # local within-slot quadratic coincidence sharpening (fix_a)
+    trainable_kv: bool = False              # train W_K and W_V (optionally + lowrank deltas)
+    temporal_basis_k: int = 0               # >0 enables K causal exponential STRF traces on (Q,K,V)
+    use_subspace_routing: bool = False      # rule-conditioned sender/receiver/input channel gating
+    sustained_kv_mix: float = 0.0           # sustained x_rule mix into slow heads' (Q,K,V)
+    intrinsic_noise_std: float = 0.0        # endogenous per-parcel noise std for OpenNeuro rollouts
 
 
 OPENNEURO_TASK_IDS = (
@@ -158,6 +169,16 @@ def _validate_trainer_config(cfg: MultiTaskTrainerConfig) -> None:
         )
     if int(cfg.seeg_a1_lags) < 0:
         raise ValueError(f"seeg_a1_lags must be >= 0, got {cfg.seeg_a1_lags}")
+    if float(cfg.nr_eps_lin) < 0.0:
+        raise ValueError(f"nr_eps_lin must be >= 0, got {cfg.nr_eps_lin}")
+    if int(cfg.thal_rank) < 0:
+        raise ValueError(f"thal_rank must be >= 0, got {cfg.thal_rank}")
+    if int(cfg.temporal_basis_k) < 0:
+        raise ValueError(f"temporal_basis_k must be >= 0, got {cfg.temporal_basis_k}")
+    if float(cfg.sustained_kv_mix) < 0.0:
+        raise ValueError(f"sustained_kv_mix must be >= 0, got {cfg.sustained_kv_mix}")
+    if float(cfg.intrinsic_noise_std) < 0.0:
+        raise ValueError(f"intrinsic_noise_std must be >= 0, got {cfg.intrinsic_noise_std}")
 
 
 def _train_neural(cfg: MultiTaskTrainerConfig, task: str) -> bool:
@@ -200,6 +221,12 @@ class LowRankRegionParams(NamedTuple):
     dW_gate_err: jax.Array    # (R, H, d_model)
     db_gate_err: jax.Array    # (R, H)
     dW_loc: jax.Array         # (R, d_model, d_model)
+    dW_K: Optional[jax.Array] = None
+    dW_V: Optional[jax.Array] = None
+    dW_strf: Optional[jax.Array] = None
+    dW_sub_send_b: Optional[jax.Array] = None
+    dW_sub_recv_b: Optional[jax.Array] = None
+    dW_sub_in_b: Optional[jax.Array] = None
 
 
 class PredictiveHeadParams(NamedTuple):
@@ -372,6 +399,15 @@ def make_core_hp(cfg: MultiTaskTrainerConfig, n_regions: int = 100) -> MultiTask
         use_error_port=cfg.use_error_port,
         precision_mode=cfg.precision_mode,
         shared_kv_basis=cfg.shared_kv_basis,
+        nr_eps_lin=cfg.nr_eps_lin,
+        b_node_init=cfg.b_node_init,
+        thal_rank=cfg.thal_rank,
+        thal_scale=cfg.thal_scale,
+        use_conj_coincidence=cfg.use_conj_coincidence,
+        trainable_kv=cfg.trainable_kv,
+        temporal_basis_k=cfg.temporal_basis_k,
+        use_subspace_routing=cfg.use_subspace_routing,
+        sustained_kv_mix=cfg.sustained_kv_mix,
     )
 
 
@@ -423,7 +459,9 @@ def _materialize_core_params(
     lr = up.lowrank
     embed = None if lr is None else (jax.lax.stop_gradient(lr.region_embed) if freeze_region_embed else lr.region_embed)
 
-    def _expand(base: jax.Array, delta: Optional[jax.Array] = None) -> jax.Array:
+    def _expand(base: Optional[jax.Array], delta: Optional[jax.Array] = None) -> Optional[jax.Array]:
+        if base is None:
+            return None
         out = jnp.broadcast_to(base, (n_regions,) + base.shape[1:]) if (base.ndim >= 2 and base.shape[0] == 1) else base
         if embed is not None and delta is not None:
             # embed: (N, R), delta: (R, ...) -> (N, ...)
@@ -456,6 +494,15 @@ def _materialize_core_params(
         b_node=b_node,
         conn_log_mult=conn_log_mult,
         prec_log_beta=prec_log_beta,
+        W_K=_expand(core.W_K, None if lr is None else lr.dW_K),
+        W_V=_expand(core.W_V, None if lr is None else lr.dW_V),
+        W_strf=_expand(core.W_strf, None if lr is None else lr.dW_strf),
+        W_sub_send_a=_expand(core.W_sub_send_a, None),
+        W_sub_send_b=_expand(core.W_sub_send_b, None if lr is None else lr.dW_sub_send_b),
+        W_sub_recv_a=_expand(core.W_sub_recv_a, None),
+        W_sub_recv_b=_expand(core.W_sub_recv_b, None if lr is None else lr.dW_sub_recv_b),
+        W_sub_in_a=_expand(core.W_sub_in_a, None),
+        W_sub_in_b=_expand(core.W_sub_in_b, None if lr is None else lr.dW_sub_in_b),
     )
 
 
@@ -473,8 +520,21 @@ def init_unified_params(
     c_use, l_use = apply_connectome_mode(c_anat, lengths, cfg.connectome_mode, seed=cfg.seed)
     hp = make_core_hp(cfg, n_regions=n_regions)
     k_core, k_aud, k_lr, k_pr = jax.random.split(key, 4)
+
+    thal_basis: Optional[jax.Array] = None
+    if cfg.thal_rank > 0:
+        if cfg.region_basis_mode in ("harmonic", "harmonic_learn") or cfg.freeze_conn_mult:
+            k_harm = max(int(cfg.region_rank), 10)
+            harm = onp.asarray(compute_connectome_harmonics(c_use, k_harm), dtype=onp.float64)
+            col_norms = onp.linalg.norm(harm, axis=0, keepdims=True)
+            harm_unit = onp.where(col_norms > 1e-8, harm / onp.maximum(col_norms, 1e-8), 0.0)
+            const_col = onp.full((n_regions, 1), 1.0 / onp.sqrt(max(n_regions, 1)), dtype=onp.float64)
+            thal_basis = jnp.asarray(onp.concatenate([const_col, harm_unit], axis=1), dtype=jnp.float32)
+        else:
+            thal_basis = jnp.eye(n_regions, dtype=jnp.float32)
+
     core_p, static, max_lag = init_multitask_ct_mhsa(
-        hp, k_core, c_use, l_use, hierarchy_levels=h_lvl
+        hp, k_core, c_use, l_use, hierarchy_levels=h_lvl, thal_basis=thal_basis
     )
     use_base = cfg.tie_regions or (cfg.region_rank > 0)
     if use_base:
@@ -487,6 +547,15 @@ def init_unified_params(
             W_gate_err=core_p.W_gate_err[:1],
             b_gate_err=core_p.b_gate_err[:1],
             W_loc=core_p.W_loc[:1],
+            W_K=core_p.W_K[:1] if core_p.W_K is not None else None,
+            W_V=core_p.W_V[:1] if core_p.W_V is not None else None,
+            W_strf=core_p.W_strf[:1] if core_p.W_strf is not None else None,
+            W_sub_send_a=core_p.W_sub_send_a[:1] if core_p.W_sub_send_a is not None else None,
+            W_sub_send_b=core_p.W_sub_send_b[:1] if core_p.W_sub_send_b is not None else None,
+            W_sub_recv_a=core_p.W_sub_recv_a[:1] if core_p.W_sub_recv_a is not None else None,
+            W_sub_recv_b=core_p.W_sub_recv_b[:1] if core_p.W_sub_recv_b is not None else None,
+            W_sub_in_a=core_p.W_sub_in_a[:1] if core_p.W_sub_in_a is not None else None,
+            W_sub_in_b=core_p.W_sub_in_b[:1] if core_p.W_sub_in_b is not None else None,
         )
     if cfg.tie_node_bias:
         core_p = core_p._replace(b_node=core_p.b_node[:1])
@@ -520,6 +589,16 @@ def init_unified_params(
             dW_gate_err=jax.random.normal(ks[5], (R, h, dm)) * s_gate,
             db_gate_err=jnp.zeros((R, h), dtype=jnp.float32),
             dW_loc=jax.random.normal(ks[6], (R, dm, dm)) * s_loc,
+            dW_K=jnp.zeros((R, h, dm, dk), dtype=jnp.float32) if cfg.trainable_kv else None,
+            dW_V=jnp.zeros((R, h, dm, dk), dtype=jnp.float32) if cfg.trainable_kv else None,
+            dW_strf=(
+                jnp.zeros((R, h, int(cfg.temporal_basis_k) + 1, dm), dtype=jnp.float32)
+                if cfg.temporal_basis_k > 0
+                else None
+            ),
+            dW_sub_send_b=jnp.zeros((R, dk, dm), dtype=jnp.float32) if cfg.use_subspace_routing else None,
+            dW_sub_recv_b=jnp.zeros((R, dk, dm), dtype=jnp.float32) if cfg.use_subspace_routing else None,
+            dW_sub_in_b=jnp.zeros((R, dk, dm), dtype=jnp.float32) if cfg.use_subspace_routing else None,
         )
 
     if cfg.seeg_readout_mode == "linear_y":
@@ -567,9 +646,11 @@ def count_trainable_params(
     n_seeg = int(sum(int(x.size) for x in jax.tree_util.tree_leaves(params.seeg)))
     if params.lowrank is not None:
         n_lr = int(sum(
-            int(getattr(params.lowrank, k).size)
+            int(val.size)
             for k in LowRankRegionParams._fields
             if not (freeze_region_embed and k == "region_embed")
+            for val in (getattr(params.lowrank, k),)
+            if val is not None
         ))
     else:
         n_lr = 0
@@ -593,8 +674,11 @@ def count_trainable_params(
         # Frozen zero harmonic columns cannot activate their regional deltas.
         zero_columns = onp.all(onp.asarray(params.lowrank.region_embed) == 0.0, axis=0)
         dead += sum(
-            int(onp.asarray(getattr(params.lowrank, k))[zero_columns].size)
-            for k in LowRankRegionParams._fields if k != "region_embed"
+            int(onp.asarray(val)[zero_columns].size)
+            for k in LowRankRegionParams._fields
+            if k != "region_embed"
+            for val in (getattr(params.lowrank, k),)
+            if val is not None
         )
     return {
         "core": n_core,
@@ -973,12 +1057,21 @@ def evaluate_multitask(
         fc_sim = compute_within_run_fc(jnp.swapaxes(bold_tbn, 0, 1))
         return _fc_mat_corr(fc_sim, emp_fc)
 
-    def _trial_feats(ext_b, w_resp=None, w_bold=None, w_erp=None):
+    def _add_intrinsic_noise_eval(ext_b: jax.Array, task_seed: int) -> jax.Array:
+        if cfg.intrinsic_noise_std <= 0.0:
+            return ext_b
+        noise = jax.random.normal(jax.random.PRNGKey(8800 + int(task_seed)), ext_b.shape) * jnp.float32(
+            cfg.intrinsic_noise_std
+        )
+        return ext_b + noise
+
+    def _trial_feats(ext_b, w_resp=None, w_bold=None, w_erp=None, task_seed: int = 0):
         wr = win_idx if w_resp is None else w_resp
         wb = win_idx if w_bold is None else w_bold
         we = win_idx if w_erp is None else w_erp
         st0 = make_zero_state(ext_b.shape[1], hp, max_lag)
-        _, diag = rollout_multitask(core_mat, static, st0, ext_b, hp, use_checkpoint=False)
+        ext_in = _add_intrinsic_noise_eval(ext_b, task_seed)
+        _, diag = rollout_multitask(core_mat, static, st0, ext_in, hp, use_checkpoint=False)
         m1 = jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1)
         resp = jnp.mean(m1[wr, :], axis=1).T
         logits = core_mat.readout_scale * resp + core_mat.readout_bias
@@ -1003,10 +1096,10 @@ def evaluate_multitask(
     ev116, ev148, ev3500 = eval_batches_open
     with jax.default_matmul_precision(cfg.matmul_precision):
         p1, b1, erp1, bs1, bd1_full = _trial_feats(
-            ev116[0], w_resp=win_resp_116, w_bold=win_bold_116, w_erp=win_erp_116
+            ev116[0], w_resp=win_resp_116, w_bold=win_bold_116, w_erp=win_erp_116, task_seed=116
         )
-        p2, b2, _, bs2, bd2_full = _trial_feats(ev148[0])
-        p3, b3, _, bs3, bd3_full = _trial_feats(ev3500[0])
+        p2, b2, _, bs2, bd2_full = _trial_feats(ev148[0], task_seed=148)
+        p3, b3, _, bs3, bd3_full = _trial_feats(ev3500[0], task_seed=3500)
         pred_sp, y_assoc_sp = _eval_seeg_cond("speech", rule_sp)
         pred_mu, y_assoc_mu = _eval_seeg_cond("music", rule_mu) if "music_stim_val" in seeg_data else (None, None)
         pred_re, _ = _eval_seeg_cond("rest", rule_re, add_rest_noise=True) if "rest_stim_val" in seeg_data else (None, None)
@@ -1187,7 +1280,7 @@ def evaluate_multitask(
             b_st_in = ext_b["stopsignal"]
             win_stop = jnp.asarray([onp.arange(T_CUE + j * T_TRIAL_STOP + 2, T_CUE + j * T_TRIAL_STOP + 9) for j in range(N_TRIALS)])
             st0_s = make_zero_state(b_st_in[0].shape[1], hp, max_lag)
-            _, d_st = rollout_multitask(core_mat, static, st0_s, b_st_in[0], hp, use_checkpoint=False)
+            _, d_st = rollout_multitask(core_mat, static, st0_s, _add_intrinsic_noise_eval(b_st_in[0], 301), hp, use_checkpoint=False)
             m1_rh = jnp.mean(d_st.y[:, :, m1_rh_idx, 0], axis=-1)
             m1_lh = jnp.mean(d_st.y[:, :, m1_lh_idx, 0], axis=-1)
             pl = jax.nn.sigmoid(core_mat.readout_scale * jnp.transpose(m1_rh[win_stop, :], (2, 0, 1)) + core_mat.readout_bias)[:, 2:, :]
@@ -1299,7 +1392,7 @@ def evaluate_multitask(
             wr_sw = jnp.asarray([onp.arange(T_CUE_SW + j * T_TRIAL_SW + 8, T_CUE_SW + j * T_TRIAL_SW + 12) for j in range(N_TRIALS_SW)])
             wf_sw = jnp.asarray([onp.arange(T_CUE_SW + j * T_TRIAL_SW + 1, T_CUE_SW + j * T_TRIAL_SW + 12) for j in range(N_TRIALS_SW)])
             ws_sw = jnp.asarray([onp.arange(T_CUE_SW + j * T_TRIAL_SW + 7, T_CUE_SW + j * T_TRIAL_SW + 12) for j in range(N_TRIALS_SW)])
-            _, d_sw = rollout_multitask(core_mat, static, make_zero_state(b_sw[0].shape[1], hp, max_lag), b_sw[0], hp, use_checkpoint=False)
+            _, d_sw = rollout_multitask(core_mat, static, make_zero_state(b_sw[0].shape[1], hp, max_lag), _add_intrinsic_noise_eval(b_sw[0], 303), hp, use_checkpoint=False)
             m1_sw = jnp.mean(d_sw.y[:, :, m1_idx, 0], axis=-1)
             lg_sw = (core_mat.readout_scale * jnp.mean(m1_sw[wr_sw, :], axis=1).T + core_mat.readout_bias)[:, 1:]
             p_sw = jax.nn.sigmoid(lg_sw)
@@ -1343,7 +1436,7 @@ def evaluate_multitask(
         if "dts" in ext_b and "dts_test_fc" in openneuro_data:
             b_d = ext_b["dts"]
             w_dts = jnp.asarray([onp.arange(T_CUE_DTS + j * T_TRIAL_DTS, T_CUE_DTS + j * T_TRIAL_DTS + T_ON_DTS) for j in range(N_TRIALS_DTS)])
-            _, d_d = rollout_multitask(core_mat, static, make_zero_state(b_d[0].shape[1], hp, max_lag), b_d[0], hp, use_checkpoint=False)
+            _, d_d = rollout_multitask(core_mat, static, make_zero_state(b_d[0].shape[1], hp, max_lag), _add_intrinsic_noise_eval(b_d[0], 1715), hp, use_checkpoint=False)
             l_ch = min(DTS_M1_LEFT_CH, hp.d_model - 1)
             dv_tb = core_mat.readout_scale * (jnp.mean(d_d.y[:, :, m1_idx, 0], axis=-1) - jnp.mean(d_d.y[:, :, m1_idx, l_ch], axis=-1))
             dv_tr = onp.asarray(jnp.transpose(dv_tb[w_dts, :], (2, 0, 1)))
@@ -1382,7 +1475,7 @@ def evaluate_multitask(
         # P5: ds000030 BART
         if "bart" in ext_b and "bart_test_fc" in openneuro_data:
             b_ba = ext_b["bart"]
-            _, d_ba = rollout_multitask(core_mat, static, make_zero_state(b_ba[0].shape[1], hp, max_lag), b_ba[0], hp, use_checkpoint=False)
+            _, d_ba = rollout_multitask(core_mat, static, make_zero_state(b_ba[0].shape[1], hp, max_lag), _add_intrinsic_noise_eval(b_ba[0], 305), hp, use_checkpoint=False)
             m1_ba = jnp.mean(d_ba.y[:, :, m1_idx, 0], axis=-1)
             p_ba = jax.nn.sigmoid(core_mat.readout_scale * jnp.mean(m1_ba[win_idx, :], axis=1).T + core_mat.readout_bias)
             bd_ba = d_ba.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(d_ba.y ** 2, axis=-1) + 1e-8)
@@ -1423,7 +1516,7 @@ def evaluate_multitask(
             b_2 = ext_b["ds212"]
             wr_2 = jnp.asarray([onp.arange(T_CUE + e * T_EP_212 + 10, T_CUE + e * T_EP_212 + 14) for e in range(N_EP_212)])
             wb_2 = jnp.asarray([onp.arange(T_CUE + e * T_EP_212 + 5, T_CUE + e * T_EP_212 + 14) for e in range(N_EP_212)])
-            _, d_2 = rollout_multitask(core_mat, static, make_zero_state(b_2[0].shape[1], hp, max_lag), b_2[0], hp, use_checkpoint=False)
+            _, d_2 = rollout_multitask(core_mat, static, make_zero_state(b_2[0].shape[1], hp, max_lag), _add_intrinsic_noise_eval(b_2[0], 212), hp, use_checkpoint=False)
             m1_2 = jnp.mean(d_2.y[:, :, m1_idx, 0], axis=-1)
             p_2 = jax.nn.sigmoid(core_mat.readout_scale * jnp.mean(m1_2[wr_2, :], axis=1).T + core_mat.readout_bias)
             bd_2 = d_2.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(d_2.y ** 2, axis=-1) + 1e-8)
@@ -1604,17 +1697,32 @@ def train_multitask(
     def _basis_reg(up: UnifiedParams) -> jax.Array:
         if up.lowrank is None or cfg.basis_l2 <= 0.0:
             return jnp.float32(0.0)
-        leaves = [getattr(up.lowrank, k) for k in LowRankRegionParams._fields if k != "region_embed"]
-        ms = sum(jnp.mean(x * x) for x in leaves) / float(len(leaves))
+        leaves = [
+            val
+            for k in LowRankRegionParams._fields
+            if k != "region_embed"
+            for val in (getattr(up.lowrank, k),)
+            if val is not None
+        ]
+        ms = sum(jnp.mean(x * x) for x in leaves) / float(max(len(leaves), 1))
         return jnp.float32(cfg.basis_l2) * ms
 
-    def _trial_feats(up: UnifiedParams, ext_b, w_resp=None, w_bold=None, w_erp=None):
+    def _add_intrinsic_noise_train(ext_b: jax.Array, noise_key: jax.Array, task_id: int) -> jax.Array:
+        if cfg.intrinsic_noise_std <= 0.0:
+            return ext_b
+        noise = jax.random.normal(jax.random.fold_in(noise_key, task_id), ext_b.shape) * jnp.float32(
+            cfg.intrinsic_noise_std
+        )
+        return ext_b + noise
+
+    def _trial_feats(up: UnifiedParams, ext_b, w_resp=None, w_bold=None, w_erp=None, noise_key=None, task_id: int = 0):
         wr = win_idx if w_resp is None else w_resp
         wb = win_idx if w_bold is None else w_bold
         we = win_idx if w_erp is None else w_erp
         p_core = _mat_core(up)
         st0 = make_zero_state(ext_b.shape[1], hp, max_lag)
-        _, diag = rollout_multitask(p_core, static, st0, ext_b, hp, use_checkpoint=True)
+        ext_in = _add_intrinsic_noise_train(ext_b, noise_key, task_id) if noise_key is not None else ext_b
+        _, diag = rollout_multitask(p_core, static, st0, ext_in, hp, use_checkpoint=True)
         m1 = jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1)
         resp = jnp.mean(m1[wr, :], axis=1).T
         logits = p_core.readout_scale * resp + p_core.readout_bias
@@ -1624,9 +1732,10 @@ def train_multitask(
         erp_tr = jnp.swapaxes(jnp.mean(erp_drive[we, :, :], axis=1), 0, 1)
         return logits, bold_tr, erp_tr, bold_drive[T_CUE:], bold_drive
 
-    def loss_116(up: UnifiedParams, ext_b, lbl_b):
+    def loss_116(up: UnifiedParams, ext_b, lbl_b, noise_key=None):
         logits, bold_tr, erp_tr, bold_seq, bd_full = _trial_feats(
-            up, ext_b, w_resp=win_resp_116, w_bold=win_bold_116, w_erp=win_erp_116
+            up, ext_b, w_resp=win_resp_116, w_bold=win_bold_116, w_erp=win_erp_116,
+            noise_key=noise_key, task_id=116,
         )
         tgt = lbl_b[:, 2:]
         l_beh = _bce(logits[:, 2:], tgt, pos_w=2.5)
@@ -1646,8 +1755,8 @@ def train_multitask(
         l_eeg = 1.0 - _cos_sim(p300_scalp, open_dev["d116_train_p300"])
         return l_beh + 0.50 * l_glm + 0.35 * l_eeg + 0.25 * l_fc + _basis_reg(up)
 
-    def loss_148(up: UnifiedParams, ext_b, lbl_b, lure_b):
-        logits, bold_tr, _, bold_seq, bd_full = _trial_feats(up, ext_b)
+    def loss_148(up: UnifiedParams, ext_b, lbl_b, lure_b, noise_key=None):
+        logits, bold_tr, _, bold_seq, bd_full = _trial_feats(up, ext_b, noise_key=noise_key, task_id=148)
         tgt, lure = lbl_b[:, 2:], lure_b[:, 2:]
         l_beh = _bce(logits[:, 2:], tgt, pos_w=2.0)
         if not _train_neural(cfg, "ds000148"):
@@ -1668,8 +1777,8 @@ def train_multitask(
                 0.35 * (1.0 - _cos_sim(glm_ld, open_dev["d148_train_glm_lure_dist"]))
         return l_beh + l_glm + 0.25 * l_fc + _basis_reg(up)
 
-    def loss_3500(up: UnifiedParams, ext_b, lbl_b, arr_b, conj_b):
-        logits, bold_tr, _, bold_seq, bd_full = _trial_feats(up, ext_b)
+    def loss_3500(up: UnifiedParams, ext_b, lbl_b, arr_b, conj_b, noise_key=None):
+        logits, bold_tr, _, bold_seq, bd_full = _trial_feats(up, ext_b, noise_key=noise_key, task_id=3500)
         tgt = lbl_b[:, 2:]
         l_beh = _bce(logits[:, 2:], tgt, pos_w=1.5)
         if not _train_neural(cfg, "ds003500"):
@@ -1708,9 +1817,10 @@ def train_multitask(
     has_212 = (cfg.w_212 > 0.0) and (not _train_neural(cfg, "ds000212") or ("d212_train_fb_belief_photo" in open_dev))
     avh_blk = cfg.seeg_checkpoint_block if (cfg.seeg_checkpoint_block > 1 and cfg.avh_epoch_steps % cfg.seeg_checkpoint_block == 0) else 0
 
-    def loss_stopsignal(up: UnifiedParams, ext_b, go_dir_b, is_stop_b, ssd_b):
+    def loss_stopsignal(up: UnifiedParams, ext_b, go_dir_b, is_stop_b, ssd_b, noise_key=None):
         p_core = _mat_core(up)
-        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_b, hp, use_checkpoint=True)
+        ext_in = _add_intrinsic_noise_train(ext_b, noise_key, 301) if noise_key is not None else ext_b
+        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_in, hp, use_checkpoint=True)
         m1_rh = jnp.mean(diag.y[:, :, m1_rh_idx, 0], axis=-1)
         m1_lh = jnp.mean(diag.y[:, :, m1_lh_idx, 0], axis=-1)
         lg_l = p_core.readout_scale * jnp.transpose(m1_rh[win_stop_idx, :], (2, 0, 1))[:, 2:, :] + p_core.readout_bias
@@ -1775,9 +1885,10 @@ def train_multitask(
         )
         return l_glm + 0.25 * l_fc + _basis_reg(up)
 
-    def loss_taskswitch(up: UnifiedParams, ext_b, lbl_b, sw_b, inc_b, lcsi_b, _alt_b):
+    def loss_taskswitch(up: UnifiedParams, ext_b, lbl_b, sw_b, inc_b, lcsi_b, _alt_b, noise_key=None):
         p_core = _mat_core(up)
-        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_b, hp, use_checkpoint=True)
+        ext_in = _add_intrinsic_noise_train(ext_b, noise_key, 303) if noise_key is not None else ext_b
+        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_in, hp, use_checkpoint=True)
         m1 = jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1)
         lg = p_core.readout_scale * jnp.mean(m1[win_resp_sw, :], axis=1).T + p_core.readout_bias
         l_beh = _bce(lg[:, 1:], lbl_b[:, 1:], pos_w=1.0)
@@ -1804,9 +1915,10 @@ def train_multitask(
         )
         return l_beh + l_glm + 0.25 * l_fc + _basis_reg(up)
 
-    def loss_dts(up: UnifiedParams, ext_b, lbl_r, vmask, unc_z, inc_d, diff_d):
+    def loss_dts(up: UnifiedParams, ext_b, lbl_r, vmask, unc_z, inc_d, diff_d, noise_key=None):
         p_core = _mat_core(up)
-        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_b, hp, use_checkpoint=True)
+        ext_in = _add_intrinsic_noise_train(ext_b, noise_key, 1715) if noise_key is not None else ext_b
+        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_in, hp, use_checkpoint=True)
         l_ch = min(DTS_M1_LEFT_CH, hp.d_model - 1)
         dv_tb = p_core.readout_scale * (jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1) - jnp.mean(diag.y[:, :, m1_idx, l_ch], axis=-1))
         dv_acc = jnp.transpose(dv_tb[dts_win_idx, :], (2, 0, 1))[:, :, 4:]
@@ -1834,8 +1946,8 @@ def train_multitask(
         )
         return l_beh + l_glm + 0.25 * l_fc + _basis_reg(up)
 
-    def loss_bart(up: UnifiedParams, ext_b, lbl_cash_b, dec_mask_b, is_acc_b, is_exp_b, is_cash_b, pval_b):
-        logits, bold_tr, _, bold_seq, bd_full = _trial_feats(up, ext_b)
+    def loss_bart(up: UnifiedParams, ext_b, lbl_cash_b, dec_mask_b, is_acc_b, is_exp_b, is_cash_b, pval_b, noise_key=None):
+        logits, bold_tr, _, bold_seq, bd_full = _trial_feats(up, ext_b, noise_key=noise_key, task_id=305)
         bce = jnp.maximum(logits, 0.0) - logits * lbl_cash_b + jnp.logaddexp(0.0, -jnp.abs(logits))
         w_b = dec_mask_b * jnp.where(lbl_cash_b > 0.5, 2.5, 1.0)
         l_beh = jnp.sum(bce * w_b) / (jnp.sum(w_b) + 1e-6)
@@ -1860,9 +1972,10 @@ def train_multitask(
         )
         return l_beh + l_glm + 0.25 * l_fc + _basis_reg(up)
 
-    def loss_212(up: UnifiedParams, ext_b, lbl_b, bel_b, ah_b, ih_b, hm_b, nu_b, cf_b, ut_b):
+    def loss_212(up: UnifiedParams, ext_b, lbl_b, bel_b, ah_b, ih_b, hm_b, nu_b, cf_b, ut_b, noise_key=None):
         p_core = _mat_core(up)
-        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_b, hp, use_checkpoint=True)
+        ext_in = _add_intrinsic_noise_train(ext_b, noise_key, 212) if noise_key is not None else ext_b
+        _, diag = rollout_multitask(p_core, static, make_zero_state(ext_b.shape[1], hp, max_lag), ext_in, hp, use_checkpoint=True)
         m1 = jnp.mean(diag.y[:, :, m1_idx, 0], axis=-1)
         lg = p_core.readout_scale * jnp.mean(m1[win_resp_212, :], axis=1).T + p_core.readout_bias
         bce_r = jnp.maximum(lg, 0.0) - lg * lbl_b + jnp.logaddexp(0.0, -jnp.abs(lg))
@@ -1945,20 +2058,20 @@ def train_multitask(
 
     with jax.default_matmul_precision(cfg.matmul_precision):
         @jax.jit
-        def train_step(up, opt_st, b116, b148, b3500, bsp, bmu, b_ext, lr):
+        def train_step(up, opt_st, b116, b148, b3500, bsp, bmu, b_ext, lr, noise_key):
             grads_acc = jax.tree_util.tree_map(jnp.zeros_like, up)
             l1 = l2 = l3 = l4 = l5 = jnp.float32(0.0)
             l_st = l_43 = l_sw = l_dt = l_ba = l_21 = jnp.float32(0.0)
             if cfg.w_116 > 0.0:
-                l1, g1 = jax.value_and_grad(loss_116)(up, *b116)
+                l1, g1 = jax.value_and_grad(lambda p, *args: loss_116(p, *args, noise_key=noise_key))(up, *b116)
                 g1_u = _norm_tree(g1) if cfg.balanced_grad else g1
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_116 / w_sum) * b, grads_acc, g1_u)
             if cfg.w_148 > 0.0:
-                l2, g2 = jax.value_and_grad(loss_148)(up, *b148)
+                l2, g2 = jax.value_and_grad(lambda p, *args: loss_148(p, *args, noise_key=noise_key))(up, *b148)
                 g2_u = _norm_tree(g2) if cfg.balanced_grad else g2
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_148 / w_sum) * b, grads_acc, g2_u)
             if cfg.w_3500 > 0.0:
-                l3, g3 = jax.value_and_grad(loss_3500)(up, *b3500)
+                l3, g3 = jax.value_and_grad(lambda p, *args: loss_3500(p, *args, noise_key=noise_key))(up, *b3500)
                 g3_u = _norm_tree(g3) if cfg.balanced_grad else g3
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (cfg.w_3500 / w_sum) * b, grads_acc, g3_u)
             if cfg.w_seeg_speech > 0.0:
@@ -1984,7 +2097,7 @@ def train_multitask(
                 g5_u = _norm_tree(g5) if cfg.balanced_grad else g5
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_mu_eff / w_sum) * b, grads_acc, g5_u)
             if has_stop:
-                l_st, g_st = jax.value_and_grad(loss_stopsignal)(up, *b_ext["stopsignal"])
+                l_st, g_st = jax.value_and_grad(lambda p, *args: loss_stopsignal(p, *args, noise_key=noise_key))(up, *b_ext["stopsignal"])
                 g_st_u = _norm_tree(g_st) if cfg.balanced_grad else g_st
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_st_eff / w_sum) * b, grads_acc, g_st_u)
             if has_4302:
@@ -1992,19 +2105,19 @@ def train_multitask(
                 g_43_u = _norm_tree(g_43) if cfg.balanced_grad else g_43
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_43_eff / w_sum) * b, grads_acc, g_43_u)
             if has_sw:
-                l_sw, g_sw = jax.value_and_grad(loss_taskswitch)(up, *b_ext["taskswitch"])
+                l_sw, g_sw = jax.value_and_grad(lambda p, *args: loss_taskswitch(p, *args, noise_key=noise_key))(up, *b_ext["taskswitch"])
                 g_sw_u = _norm_tree(g_sw) if cfg.balanced_grad else g_sw
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_sw_eff / w_sum) * b, grads_acc, g_sw_u)
             if has_dts:
-                l_dt, g_dt = jax.value_and_grad(loss_dts)(up, *b_ext["dts"])
+                l_dt, g_dt = jax.value_and_grad(lambda p, *args: loss_dts(p, *args, noise_key=noise_key))(up, *b_ext["dts"])
                 g_dt_u = _norm_tree(g_dt) if cfg.balanced_grad else g_dt
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_dt_eff / w_sum) * b, grads_acc, g_dt_u)
             if has_bart:
-                l_ba, g_ba = jax.value_and_grad(loss_bart)(up, *b_ext["bart"])
+                l_ba, g_ba = jax.value_and_grad(lambda p, *args: loss_bart(p, *args, noise_key=noise_key))(up, *b_ext["bart"])
                 g_ba_u = _norm_tree(g_ba) if cfg.balanced_grad else g_ba
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_ba_eff / w_sum) * b, grads_acc, g_ba_u)
             if has_212:
-                l_21, g_21 = jax.value_and_grad(loss_212)(up, *b_ext["ds212"])
+                l_21, g_21 = jax.value_and_grad(lambda p, *args: loss_212(p, *args, noise_key=noise_key))(up, *b_ext["ds212"])
                 g_21_u = _norm_tree(g_21) if cfg.balanced_grad else g_21
                 grads_acc = jax.tree_util.tree_map(lambda a, b: a + (w_21_eff / w_sum) * b, grads_acc, g_21_u)
             if cfg.freeze_conn_mult:
@@ -2113,8 +2226,9 @@ def train_multitask(
                 lr_v = cfg.lr_min + (cfg.lr_max - cfg.lr_min) * cos_d
 
             t0 = time.perf_counter()
+            step_noise_key = jax.random.PRNGKey(cfg.seed + 5000 + s)
             params, opt_st, losses_all, gn = train_step(
-                params, opt_st, b116, b148, b3500, bsp, bmu, b_ext, jnp.float32(lr_v)
+                params, opt_st, b116, b148, b3500, bsp, bmu, b_ext, jnp.float32(lr_v), step_noise_key
             )
             l1, l2, l3, l4, l5, l_st, l_43, l_sw, l_dt, l_ba, l_21 = losses_all
             jax.block_until_ready(l1)
@@ -2179,20 +2293,30 @@ def save_multitask_checkpoint(
     """Save UnifiedParams + frozen static (W_K, W_V) + config/metrics cleanly (zero pickle)."""
     arrays = {}
     for k in params.core._fields:
-        arrays[f"core__{k}"] = onp.asarray(getattr(params.core, k))
+        val = getattr(params.core, k)
+        if val is not None:
+            arrays[f"core__{k}"] = onp.asarray(val)
     for k in params.seeg._fields:
         val = getattr(params.seeg, k)
         if val is not None:
             arrays[f"seeg__{k}"] = onp.asarray(val)
     if params.lowrank is not None:
         for k in params.lowrank._fields:
-            arrays[f"lowrank__{k}"] = onp.asarray(getattr(params.lowrank, k))
+            val = getattr(params.lowrank, k)
+            if val is not None:
+                arrays[f"lowrank__{k}"] = onp.asarray(val)
     if params.pred_head is not None:
         for k in params.pred_head._fields:
-            arrays[f"pred_head__{k}"] = onp.asarray(getattr(params.pred_head, k))
+            val = getattr(params.pred_head, k)
+            if val is not None:
+                arrays[f"pred_head__{k}"] = onp.asarray(val)
     if static is not None:
         arrays["static__W_K"] = onp.asarray(static.W_K)
         arrays["static__W_V"] = onp.asarray(static.W_V)
+        if static.thal_basis is not None:
+            arrays["static__thal_basis"] = onp.asarray(static.thal_basis)
+        if static.strf_alphas is not None:
+            arrays["static__strf_alphas"] = onp.asarray(static.strf_alphas)
     arrays["meta__config_json"] = onp.array(json.dumps(cfg._asdict()))
     if report is not None:
         arrays["meta__report_json"] = onp.array(json.dumps(report))
@@ -2204,9 +2328,22 @@ def save_multitask_checkpoint(
 def load_multitask_checkpoint(
     ckpt_npz: str,
 ) -> Tuple[UnifiedParams, MultiTaskTrainerConfig, Dict[str, Any], Dict[str, jax.Array]]:
-    """Load UnifiedParams, config, report, and saved static tensors (`W_K`, `W_V`)."""
+    """Load UnifiedParams, config, report, and saved static tensors (`W_K`, `W_V`, optional `thal_basis`/`strf_alphas`)."""
     d = onp.load(ckpt_npz, allow_pickle=False)
-    core = MultiTaskParams(**{k: jnp.asarray(d[f"core__{k}"]) for k in MultiTaskParams._fields})
+    core_required = (
+        "W_Q", "W_Y", "W_E", "W_gate_ret", "b_gate_ret", "W_gate_err", "b_gate_err",
+        "W_loc", "b_node", "conn_log_mult", "prec_log_beta", "readout_scale", "readout_bias",
+    )
+    core_kwargs: dict[str, Any] = {}
+    for k in MultiTaskParams._fields:
+        key_f = f"core__{k}"
+        if key_f in d.files:
+            core_kwargs[k] = jnp.asarray(d[key_f])
+        elif k in core_required:
+            raise KeyError(f"Missing required checkpoint array {key_f!r}")
+        else:
+            core_kwargs[k] = None
+    core = MultiTaskParams(**core_kwargs)
     seeg_kwargs: dict[str, Any] = {}
     for k in SeegMonitorParams._fields:
         key_f = f"seeg__{k}"
@@ -2217,11 +2354,23 @@ def load_multitask_checkpoint(
         else:
             raise KeyError(f"Missing required checkpoint array {key_f!r}")
     seeg = SeegMonitorParams(**seeg_kwargs)
-    lowrank = (
-        LowRankRegionParams(**{k: jnp.asarray(d[f"lowrank__{k}"]) for k in LowRankRegionParams._fields})
-        if any(k.startswith("lowrank__") for k in d.files)
-        else None
-    )
+    if any(k.startswith("lowrank__") for k in d.files):
+        lr_required = (
+            "region_embed", "dW_Q", "dW_Y", "dW_E",
+            "dW_gate_ret", "db_gate_ret", "dW_gate_err", "db_gate_err", "dW_loc",
+        )
+        lr_kwargs: dict[str, Any] = {}
+        for k in LowRankRegionParams._fields:
+            key_f = f"lowrank__{k}"
+            if key_f in d.files:
+                lr_kwargs[k] = jnp.asarray(d[key_f])
+            elif k in lr_required:
+                raise KeyError(f"Missing required checkpoint array {key_f!r}")
+            else:
+                lr_kwargs[k] = None
+        lowrank: Optional[LowRankRegionParams] = LowRankRegionParams(**lr_kwargs)
+    else:
+        lowrank = None
     pred_head = (
         PredictiveHeadParams(**{k: jnp.asarray(d[f"pred_head__{k}"]) for k in PredictiveHeadParams._fields})
         if any(k.startswith("pred_head__") for k in d.files)
@@ -2229,7 +2378,7 @@ def load_multitask_checkpoint(
     )
     cfg_data = json.loads(str(d["meta__config_json"]))
     cfg_data["holdout_neural_tasks"] = tuple(cfg_data.get("holdout_neural_tasks", ()))
-    # Backwards-compatible defaults for checkpoints predating Stage 1A config fields
+    # Backwards-compatible defaults for checkpoints predating Stage 1A / Stage 4 config fields
     cfg_data.setdefault("bold_mode", "instant")
     cfg_data.setdefault("freeze_conn_mult", False)
     cfg_data.setdefault("tie_node_bias", False)
@@ -2238,6 +2387,16 @@ def load_multitask_checkpoint(
     cfg_data.setdefault("seeg_readout_mode", "scalar")
     cfg_data.setdefault("p300_window_mode", "legacy_early")
     cfg_data.setdefault("seeg_a1_lags", 0)
+    cfg_data.setdefault("nr_eps_lin", 0.0)
+    cfg_data.setdefault("b_node_init", -0.35)
+    cfg_data.setdefault("thal_rank", 0)
+    cfg_data.setdefault("thal_scale", 0.35)
+    cfg_data.setdefault("use_conj_coincidence", False)
+    cfg_data.setdefault("trainable_kv", False)
+    cfg_data.setdefault("temporal_basis_k", 0)
+    cfg_data.setdefault("use_subspace_routing", False)
+    cfg_data.setdefault("sustained_kv_mix", 0.0)
+    cfg_data.setdefault("intrinsic_noise_std", 0.0)
     cfg = MultiTaskTrainerConfig(**cfg_data)
     rep = json.loads(str(d["meta__report_json"])) if "meta__report_json" in d.files else {}
     static_saved = {

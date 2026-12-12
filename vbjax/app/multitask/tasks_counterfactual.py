@@ -1012,8 +1012,14 @@ def train_counterfactual_arm(
     def _basis_reg(p: UnifiedParams) -> jax.Array:
         if p.lowrank is None or cfg.basis_l2 <= 0.0:
             return jnp.float32(0.0)
-        leaves = [getattr(p.lowrank, k) for k in LowRankRegionParams._fields if k != "region_embed"]
-        ms = sum(jnp.mean(x * x) for x in leaves) / float(len(leaves))
+        leaves = [
+            val
+            for k in LowRankRegionParams._fields
+            if k != "region_embed"
+            for val in (getattr(p.lowrank, k),)
+            if val is not None
+        ]
+        ms = sum(jnp.mean(x * x) for x in leaves) / float(max(len(leaves), 1))
         return jnp.float32(cfg.basis_l2) * ms
 
     ckpt_blk = 10 if (T_SEQ_CF % 10 == 0) else 0

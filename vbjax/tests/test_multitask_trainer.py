@@ -491,7 +491,11 @@ def test_count_trainable_params_uses_effective_zero_sc_and_frozen_harmonics():
         params_by_mode[mode] = params
     assert counts["real"]["total"] == counts["zero"]["total"]
     n_edges = int(onp.count_nonzero(anatomy["c_anat"]))
-    n_deltas = sum(int(x.size) for k, x in params_by_mode["zero"].lowrank._asdict().items() if k != "region_embed")
+    n_deltas = sum(
+        int(x.size)
+        for k, x in params_by_mode["zero"].lowrank._asdict().items()
+        if k != "region_embed" and x is not None
+    )
     assert counts["real"]["active_total"] - counts["zero"]["active_total"] == n_edges + n_deltas
     # A learnable zero-initialized embedding can activate its deltas; don't mark them dead.
     learnable = count_trainable_params(params_by_mode["zero"], c_anat=jnp.zeros((8, 8)))
@@ -845,4 +849,90 @@ def test_static_gain_param_parity_and_causal_a1_stem(tmp_path):
     p_l, cfg_l, _, _ = load_multitask_checkpoint(ck)
     assert cfg_l == cfg_stem
     onp.testing.assert_array_equal(onp.asarray(p_st.seeg.W_audio_in), onp.asarray(p_l.seeg.W_audio_in))
+
+
+def test_subspace_routing_sustained_kv_conj_and_checkpoint_roundtrip(tmp_path):
+    """Verify Stage 4 switches: step-0 subspace invariance, active_total, Zero-SC noise, and roundtrip."""
+    from vbjax.app.multitask.bold_operator import simulate_trial_sequence_bold
+    from vbjax.app.multitask.trainer import (
+        _materialize_core_params,
+        count_trainable_params,
+        init_unified_params,
+        make_core_hp,
+        sample_ds000116_batch,
+    )
+    from vbjax.multitask_ct_mhsa import make_zero_state, rollout_multitask
+
+    n_r, dm = 10, 16
+    anatomy, openneuro, seeg = _make_synthetic_bundle(n_regions=n_r, epoch_steps=20, n_audio_feats=16)
+
+    cfg_base = MultiTaskTrainerConfig(
+        d_model=dm, n_heads=4, d_k=4, n_steps=2, warmup_steps=1,
+        batch_openneuro=2, batch_seeg=2, seeg_checkpoint_block=10, seeg_warmup_steps=4,
+        region_rank=4, region_basis_mode="harmonic", precision_mode="static_gain",
+        bold_mode="hrf", freeze_conn_mult=True, tie_node_bias=True, tie_prec_beta=True,
+        use_tribe_features=False, seeg_readout_mode="linear_y",
+        eval_every=1, matmul_precision="float32",
+    )
+    cfg_sub = cfg_base._replace(use_subspace_routing=True)
+    pb, sb, _, ml_b = init_unified_params(cfg_base, jax.random.PRNGKey(11), anatomy["c_anat"], anatomy["lengths"], anatomy["h_lvl"], n_audio_feats=16)
+    ps, ss, _, ml_s = init_unified_params(cfg_sub, jax.random.PRNGKey(11), anatomy["c_anat"], anatomy["lengths"], anatomy["h_lvl"], n_audio_feats=16)
+    rng_b = onp.random.default_rng(12)
+    b116 = sample_ds000116_batch(rng_b, 2, dm, n_r)
+    _, d_b = rollout_multitask(_materialize_core_params(pb, n_r), sb, make_zero_state(2, make_core_hp(cfg_base, n_r), ml_b), b116[0], make_core_hp(cfg_base, n_r), use_checkpoint=False)
+    _, d_s = rollout_multitask(_materialize_core_params(ps, n_r), ss, make_zero_state(2, make_core_hp(cfg_sub, n_r), ml_s), b116[0], make_core_hp(cfg_sub, n_r), use_checkpoint=False)
+    assert float(jnp.max(jnp.abs(d_b.y - d_s.y))) < 1e-5
+
+    cfg_full = cfg_sub._replace(
+        nr_eps_lin=0.12,
+        b_node_init=-0.20,
+        thal_rank=4,
+        use_conj_coincidence=True,
+        trainable_kv=True,
+        temporal_basis_k=3,
+        sustained_kv_mix=0.20,
+        intrinsic_noise_std=0.05,
+    )
+    pf, sf, _, _ = init_unified_params(cfg_full, jax.random.PRNGKey(13), anatomy["c_anat"], anatomy["lengths"], anatomy["h_lvl"], n_audio_feats=16)
+    cnt_b = count_trainable_params(pb, freeze_region_embed=True, c_anat=sb.C_anat, precision_mode="static_gain", freeze_conn_mult=True, tie_node_bias=True, tie_prec_beta=True, seeg_readout_mode="linear_y")
+    cnt_f = count_trainable_params(pf, freeze_region_embed=True, c_anat=sf.C_anat, precision_mode="static_gain", freeze_conn_mult=True, tie_node_bias=True, tie_prec_beta=True, seeg_readout_mode="linear_y")
+    assert cnt_f["active_total"] > cnt_b["active_total"]
+
+    p_tr, st_tr, rep_tr = train_multitask(cfg_full, anatomy, openneuro, seeg, verbose=False)
+    for leaf in jax.tree_util.tree_leaves(p_tr):
+        assert jnp.all(jnp.isfinite(leaf))
+    assert rep_tr["param_counts"]["active_total"] == cnt_f["active_total"]
+
+    ck_full = str(tmp_path / "mt_stage4_full_ckpt.npz")
+    save_multitask_checkpoint(ck_full, p_tr, cfg_full, rep_tr, static=st_tr)
+    p_l, cfg_l, _, saved_st = load_multitask_checkpoint(ck_full)
+    assert cfg_l == cfg_full
+    assert "thal_basis" in saved_st and "strf_alphas" in saved_st
+    assert p_l.core.W_strf is not None and p_l.core.U_thal_send is not None
+    onp.testing.assert_array_equal(onp.asarray(p_tr.core.U_thal_send), onp.asarray(p_l.core.U_thal_send))
+    onp.testing.assert_array_equal(onp.asarray(p_tr.core.W_strf), onp.asarray(p_l.core.W_strf))
+    onp.testing.assert_array_equal(onp.asarray(p_tr.lowrank.dW_K), onp.asarray(p_l.lowrank.dW_K))
+
+    # Zero-SC + intrinsic_noise_std > 0 must yield ~0 off-diagonal residual FC (independent parcels)
+    cfg_zero = cfg_base._replace(
+        connectome_mode="zero",
+        intrinsic_noise_std=0.10,
+        thal_rank=0,
+    )
+    c_z, l_z = apply_connectome_mode(anatomy["c_anat"], anatomy["lengths"], "zero", seed=42)
+    pz, sz, _, ml_z = init_unified_params(cfg_zero, jax.random.PRNGKey(42), c_z, l_z, anatomy["h_lvl"], n_audio_feats=16)
+    hp_z = make_core_hp(cfg_zero, n_r)
+    pz_mat = _materialize_core_params(pz, n_r, freeze_conn_mult=True, tie_node_bias=True, tie_prec_beta=True)
+    pz_mat = pz_mat._replace(W_sub_in_a=None) if pz_mat.W_sub_in_a is not None else pz_mat
+    noise_ext = jax.random.normal(jax.random.PRNGKey(99), b116[0].shape) * 0.10
+    _, d_z = rollout_multitask(pz_mat, sz, make_zero_state(2, hp_z, ml_z), b116[0] + noise_ext, hp_z, use_checkpoint=False)
+    bd_z = d_z.hga_dendritic + 0.5 * jnp.sqrt(jnp.mean(d_z.y ** 2, axis=-1) + 1e-8)
+    win_idx = jnp.asarray([onp.arange(12 + j * 8 + 2, 12 + j * 8 + 7) for j in range(9)])
+    bt_z = jnp.swapaxes(jnp.mean(bd_z[win_idx, :, :], axis=1), 0, 1)[:, 2:]
+    t_z = b116[1][:, 2:]
+    bo_z = simulate_trial_sequence_bold(bt_z, jnp.stack([t_z, 1.0 - t_z], axis=-1), dt_s=0.125, tr_s=2.0, mode="hrf", n_runs=8, run_duration_s=140.0, seed=116)
+    iu, ju = onp.triu_indices(n_r, k=1)
+    mean_abs_fc_res = float(onp.mean(onp.abs(onp.asarray(bo_z["fc_residual"])[iu, ju])))
+    assert mean_abs_fc_res < 0.25, f"Expected near-zero residual FC under Zero-SC, got {mean_abs_fc_res:.4f}"
+
 

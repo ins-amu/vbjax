@@ -71,6 +71,16 @@ def main():
     ap.add_argument("--supervise-d3500-conj-feat", action="store_true")
     ap.add_argument("--seeg-readout-mode", default="scalar", choices=["scalar", "linear_y"])
     ap.add_argument("--p300-window-mode", default="legacy_early", choices=["legacy_early", "late_300_500ms"])
+    ap.add_argument("--nr-eps-lin", type=float, default=0.0)
+    ap.add_argument("--b-node-init", type=float, default=-0.35)
+    ap.add_argument("--thal-rank", type=int, default=0)
+    ap.add_argument("--thal-scale", type=float, default=0.35)
+    ap.add_argument("--use-conj-coincidence", action="store_true")
+    ap.add_argument("--trainable-kv", action="store_true")
+    ap.add_argument("--temporal-basis-k", type=int, default=0)
+    ap.add_argument("--use-subspace-routing", action="store_true")
+    ap.add_argument("--sustained-kv-mix", type=float, default=0.0)
+    ap.add_argument("--intrinsic-noise-std", type=float, default=0.0)
     ap.add_argument("--precision", default="tensorfloat32")
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
@@ -128,6 +138,16 @@ def main():
         seeg_readout_mode=args.seeg_readout_mode,
         p300_window_mode=args.p300_window_mode,
         seeg_a1_lags=args.seeg_a1_lags,
+        nr_eps_lin=args.nr_eps_lin,
+        b_node_init=args.b_node_init,
+        thal_rank=args.thal_rank,
+        thal_scale=args.thal_scale,
+        use_conj_coincidence=args.use_conj_coincidence,
+        trainable_kv=args.trainable_kv,
+        temporal_basis_k=args.temporal_basis_k,
+        use_subspace_routing=args.use_subspace_routing,
+        sustained_kv_mix=args.sustained_kv_mix,
+        intrinsic_noise_std=args.intrinsic_noise_std,
         matmul_precision=args.precision,
         seed=args.seed,
     )
