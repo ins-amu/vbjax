@@ -291,6 +291,17 @@ def test_precision_trace_clamp_exact_equivalence_and_param_parity():
         onp.testing.assert_allclose(onp.asarray(g_seq), 0.65, atol=1e-6)
         onp.testing.assert_allclose(onp.asarray(t_seq), 0.04, atol=1e-6)
 
+    hp_s4 = MultiTaskCTMHSAHyperparameters(
+        n_regions=n, n_heads=h, d_k=dk, d_model=dm, precision_mode="static_gain", nr_eps_lin=0.12
+    )
+    p_s4, s_s4, ml_s4 = init_multitask_ct_mhsa(hp_s4, jax.random.PRNGKey(11), c_anat, lengths)
+    st_s4 = make_zero_state(2, hp_s4, ml_s4)
+    # Canonical rollout succeeds, whereas legacy precision-trace path fails loudly instead of stripping Stage 4 logic.
+    _, diag_s4, _, _ = rollout_counterfactual(p_s4, s_s4, st_s4, ext, hp_s4, return_precision_traces=False)
+    assert jnp.all(jnp.isfinite(diag_s4.y))
+    with pytest.raises(ValueError, match="does not implement Stage 4 extensions"):
+        rollout_counterfactual(p_s4, s_s4, st_s4, ext, hp_s4, return_precision_traces=True)
+
 
 def test_counterfactual_trainer_smoke_dual_static_gain_none():
     anat = _make_mini_anatomy(n_regions=12)

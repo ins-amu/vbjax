@@ -693,7 +693,25 @@ def step_with_precision_trace_or_clamp(
     gate_clamp: Optional[jax.Array] = None,
     tonic_clamp: Optional[jax.Array] = None,
 ) -> Tuple[MultiTaskState, StepDiagnostics, jax.Array, jax.Array]:
-    """Exact replica of `vbjax.multitask_ct_mhsa.multitask_step` exposing `(gate, tonic)` and clamp."""
+    """Exact legacy replica of `vbjax.multitask_ct_mhsa.multitask_step` exposing `(gate, tonic)` and clamp."""
+    if (
+        hp.nr_eps_lin != 0.0
+        or hp.thal_rank > 0
+        or hp.use_conj_coincidence
+        or hp.trainable_kv
+        or hp.temporal_basis_k > 0
+        or hp.use_subspace_routing
+        or hp.sustained_kv_mix != 0.0
+        or params.U_thal_send is not None
+        or params.W_K is not None
+        or params.W_strf is not None
+        or params.W_sub_send_a is not None
+    ):
+        raise ValueError(
+            "step_with_precision_trace_or_clamp does not implement Stage 4 extensions "
+            "(nr_eps_lin, thal_rank, use_conj_coincidence, trainable_kv, temporal_basis_k, "
+            "use_subspace_routing, sustained_kv_mix). Use rollout_multitask instead."
+        )
     L_max = state.history.shape[0]
     hist_curr = (
         jnp.concatenate([state.y_prev[None], state.history[:-1]], axis=0)
